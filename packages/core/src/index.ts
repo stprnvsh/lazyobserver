@@ -43,6 +43,8 @@ export {
 export { buildSessionStartBrief } from "./brief.js";
 export {
   cleanNarrative,
+  NARRATIVE_MIN_SESSION_CHUNKS,
+  sampleNarrative,
   stripInjected,
   type NarrativeItem,
 } from "./narrative.js";
