@@ -91,6 +91,55 @@ export class Store {
   }
 
   /**
+   * Create the FTS indexes `listIndices()` lacks; never rebuild a working one
+   * (createFtsIndexes' replace: true re-indexed whole tables on every daemon
+   * restart). Empty tables are skipped: LanceDB 0.21 hides rows added after
+   * an index built on an empty table from full-text search until the next
+   * optimize, so such an index is rebuilt once rows arrive. Returns the
+   * "table.column" indexes created.
+   */
+  async ensureFtsIndexes(): Promise<string[]> {
+    const created: string[] = [];
+    for (const [tableName, columns] of Object.entries(FTS_COLUMNS)) {
+      const tbl = await this.db.openTable(tableName);
+      if ((await tbl.countRows()) === 0) continue;
+      const indices = await tbl.listIndices();
+      for (const col of columns ?? []) {
+        const idx = indices.find((i) => i.indexType === "FTS" && i.columns.includes(col));
+        if (idx && ((await tbl.indexStats(idx.name))?.numIndexedRows ?? 0) > 0) continue;
+        await tbl.createIndex(col, { config: lancedb.Index.fts(), replace: true });
+        created.push(`${tableName}.${col}`);
+      }
+    }
+    return created;
+  }
+
+  /**
+   * Optimize (compact, fold new rows into indexes, prune versions older than
+   * `keepVersionsMs`) only the tables whose version moved since `seen` — the
+   * versions this returned last time. optimize() on an indexed table writes a
+   * new version and index dir even with no writes, so untouched tables are
+   * left alone. A table missing from `seen` is recorded, not optimized.
+   */
+  async optimizeChanged(
+    seen: Record<string, number>,
+    keepVersionsMs: number = 60 * 60 * 1000,
+  ): Promise<{ versions: Record<string, number>; optimized: string[] }> {
+    const cleanupOlderThan = new Date(Date.now() - keepVersionsMs);
+    const versions: Record<string, number> = {};
+    const optimized: string[] = [];
+    for (const name of await this.db.tableNames()) {
+      const tbl = await this.db.openTable(name);
+      versions[name] = await tbl.version();
+      if (seen[name] === undefined || seen[name] === versions[name]) continue;
+      await tbl.optimize({ cleanupOlderThan });
+      versions[name] = await tbl.version();
+      optimized.push(name);
+    }
+    return { versions, optimized };
+  }
+
+  /**
    * Hybrid retrieval: BM25 + vector, fused with reciprocal-rank fusion.
    * This is the recall primitive both memory planes use — semantic phrasing
    * AND exact identifiers (error codes, tls ids, function names) both hit.
