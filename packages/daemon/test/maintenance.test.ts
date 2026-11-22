@@ -14,7 +14,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { WriteLane } from "../src/ingest/lane.js";
 import { Maintenance } from "../src/maintenance.js";
@@ -34,6 +34,10 @@ async function started(fake: FakeStore): Promise<Maintenance> {
 beforeEach(() => {
   tmp = mkdtempSync(path.join(os.tmpdir(), "lazyobs-maint-"));
   process.env.LAZYOBSERVER_HOME = tmp;
+});
+
+afterEach(() => {
+  rmSync(tmp, { recursive: true, force: true });
 });
 
 afterAll(() => {
