@@ -9,6 +9,7 @@
  *    to throw and starve every later file).
  *  - Back-pressure: reading pauses while the writer holds `highWater`
  *    unflushed rows and resumes on the next sweep without duplicates.
+ *  - A file with nothing new is not opened at all.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -23,11 +24,13 @@ import { TranscriptTailer, type TailerOptions } from "../src/transcript/tailer.j
 import { FakeStore } from "./helpers/fake-store.js";
 
 const reads: number[] = [];
+const opens: string[] = [];
 const failOpen = new Set<string>();
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
   const open = async (...args: Parameters<typeof fs.open>): Promise<unknown> => {
+    opens.push(String(args[0]));
     if (failOpen.has(String(args[0]))) throw new Error("EIO: injected");
     const fh = await fs.open(...args);
     const read = fh.read.bind(fh) as (...a: unknown[]) => Promise<unknown>;
@@ -93,6 +96,7 @@ beforeEach(async () => {
   projects = path.join(tmp, "projects", "-Users-x-repo");
   await mkdir(projects, { recursive: true });
   reads.length = 0;
+  opens.length = 0;
   failOpen.clear();
 });
 
@@ -133,6 +137,17 @@ describe("tailer windows", () => {
     expect(ids).toContain("u-long#0#0");
     expect(ids.some((id) => id.startsWith("u-huge#"))).toBe(false);
     expect(ids).toContain("u-after#0#0");
+  });
+
+  it("does not open a file with nothing new", async () => {
+    const fake = new FakeStore(0);
+    const writer = new Writer(fake.asStore(), fakeEmbed);
+    const tailer = await freshTailer(writer, {});
+    await writeFile(path.join(projects, "done.jsonl"), line("u-done", "read once"));
+    expect(await tailer.sweep()).toBe(1);
+    opens.length = 0;
+    expect(await tailer.sweep()).toBe(0);
+    expect(opens.filter((f) => f.endsWith(".jsonl"))).toEqual([]);
   });
 
   it("one file that throws does not stop the next", async () => {

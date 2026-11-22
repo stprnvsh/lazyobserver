@@ -197,6 +197,7 @@ export class TranscriptTailer {
       if (firstScan) return 0;
     }
     let offset = this.readAt[file] ?? this.state.offsets[file];
+    if (size <= offset) return 0;
     let count = 0;
     const fh = await open(file, "r");
     try {
