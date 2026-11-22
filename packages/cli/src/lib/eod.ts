@@ -14,13 +14,15 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 
 import {
   cleanNarrative,
   distillWorkDir,
   localDate,
   paths,
+  redactSecrets,
   sampleNarrative,
   SKIP_CAPTURE_ENV,
   Store,
@@ -382,6 +384,17 @@ export async function applyDistillation(
   }
 
   return { dayDocId, memoryIds, decisionIds };
+}
+
+/** Export the day doc as markdown, always redacted (exports leave the store). */
+export async function writeDayDocExport(
+  date: string,
+  doc: { title: string; body: string },
+): Promise<string> {
+  await mkdir(paths.exports(), { recursive: true });
+  const file = path.join(paths.exports(), `day-${date}.md`);
+  await writeFile(file, redactSecrets(`# ${doc.title}\n\n${doc.body}\n`).text, "utf8");
+  return file;
 }
 
 /** Wait for the daemon to drain queued mem writes (so projection sees them). */

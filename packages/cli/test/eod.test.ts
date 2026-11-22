@@ -11,6 +11,7 @@
  *  - The narrative covers the whole day within budget: every session with
  *    enough chunks is represented, thinking and injected text never reach
  *    the prompt, exact repeats appear once.
+ *  - The exported day doc file is redacted even with capture redaction off.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, readdir, readFile } from "node:fs/promises";
@@ -18,7 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { Store, TABLES } from "@lazyobserver/core";
+import { loadConfig, saveConfig, Store, TABLES } from "@lazyobserver/core";
 
 // the daemon's real ingest path, so row counts are what the store would hold
 import { Writer } from "../../daemon/src/ingest/writer.js";
@@ -30,6 +31,7 @@ import {
   gatherDayMaterial,
   offlineDistillation,
   parseDistillation,
+  writeDayDocExport,
 } from "../src/lib/eod.js";
 
 let tmp: string;
@@ -313,5 +315,20 @@ describe("narrative coverage on a busy day", () => {
     expect(m.narrative.reduce((c, x) => c + x.content.length, 0)).toBeLessThanOrEqual(60_000);
     expect(m.narrative.some((x) => x.ts < at(9))).toBe(true);
     expect(m.narrative.some((x) => x.ts > at(19))).toBe(true);
+  });
+});
+
+describe("day doc export", () => {
+  it("is redacted even with capture redaction off", async () => {
+    const cfg = await loadConfig();
+    cfg.settings.redaction.enabled = false;
+    await saveConfig(cfg);
+    const file = await writeDayDocExport(DAY, {
+      title: "T",
+      body: "pasted AKIAIOSFODNN7EXAMPLE and ops@corp.example.com",
+    });
+    expect(file).toBe(path.join(tmp, "exports", `day-${DAY}.md`));
+    const text = await readFile(file, "utf8");
+    expect(text).toBe("# T\n\npasted [REDACTED:aws-key-id] and [REDACTED:email]\n");
   });
 });

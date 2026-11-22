@@ -12,7 +12,6 @@ import { URL } from "node:url";
 
 import {
   Embedder,
-  loadConfig,
   localDate,
   redactSecrets,
   smartSearch,
@@ -139,9 +138,8 @@ export async function startWebServer(port: number): Promise<http.Server> {
           return;
         }
         const r = await assembleReport(store, m[1]);
-        const cfg = await loadConfig();
-        const scrub = (s: string): string =>
-          cfg.settings.redaction.enabled ? redactSecrets(s).text : s;
+        // exports are always scrubbed, whatever the capture setting
+        const scrub = (s: string): string => redactSecrets(s).text;
         if (m[2] === "json")
           return json(res, JSON.parse(scrub(JSON.stringify(r))));
         const body = scrub(m[2] === "md" ? renderMarkdown(r) : renderHtml(r));

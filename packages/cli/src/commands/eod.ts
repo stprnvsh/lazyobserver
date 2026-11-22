@@ -15,7 +15,6 @@ import path from "node:path";
 import {
   loadConfig,
   localDate,
-  paths,
   renderMemoryBlock,
   repoToSlug,
   Store,
@@ -32,6 +31,7 @@ import {
   offlineDistillation,
   parseDistillation,
   waitForSpoolDrain,
+  writeDayDocExport,
   type DistillRunner,
 } from "../lib/eod.js";
 import { fail, heading, info, ok, warn } from "../ui.js";
@@ -137,13 +137,7 @@ export async function eodCommand(opts: EodOptions): Promise<void> {
   const projected = await projectMemoryMd(store);
   if (projected.length > 0) ok(`MEMORY.md projected for ${projected.length} repo(s)`);
 
-  await mkdir(paths.exports(), { recursive: true });
-  const exportFile = path.join(paths.exports(), `day-${date}.md`);
-  await writeFile(
-    exportFile,
-    `# ${distillation.day_doc.title}\n\n${distillation.day_doc.body}\n`,
-    "utf8",
-  );
+  const exportFile = await writeDayDocExport(date, distillation.day_doc);
   ok(`day doc exported: ${exportFile}`);
 
   if (!opts.offline && distillation.memory_upserts.length === 0) {

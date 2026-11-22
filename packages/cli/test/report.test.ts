@@ -8,13 +8,14 @@
  *    export shape is stable for the web dashboard.
  *  - The web server serves /, /api/report, /api/tasks and /export/*.md
  *    from the same assembly (one source of truth).
+ *  - Exports are always redacted, even with capture redaction off.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { Store, TABLES } from "@lazyobserver/core";
+import { loadConfig, saveConfig, Store, TABLES } from "@lazyobserver/core";
 
 import { assembleReport, renderHtml, renderMarkdown } from "../src/lib/report.js";
 import { startWebServer } from "../src/lib/webserver.js";
@@ -233,6 +234,38 @@ describe("web server", () => {
       const md = await fetch(`http://127.0.0.1:43981/export/${DAY}.md`);
       expect(md.status).toBe(200);
       expect(await md.text()).toContain("# Daily report — 2026-07-10");
+    } finally {
+      server.close();
+    }
+  });
+});
+
+describe("export redaction", () => {
+  it("scrubs web exports even with capture redaction off", async () => {
+    const cfg = await loadConfig();
+    cfg.settings.redaction.enabled = false;
+    await saveConfig(cfg);
+    await (await store.table(TABLES.dailyMemory)).add([
+      {
+        id: "day-2026-07-12",
+        date: "2026-07-12",
+        kind: "day_doc",
+        workspaces: "[]",
+        title: "secret day",
+        body: "used ghp_AbCdEfGhIjKlMnOpQrStUvWxYz123456 and mailed ops@corp.example.com",
+        session_id: "",
+        created_at: 1,
+        vector: new Array(384).fill(0),
+      },
+    ]);
+    const server = await startWebServer(43982);
+    try {
+      for (const ext of ["md", "html", "json"]) {
+        const body = await (await fetch(`http://127.0.0.1:43982/export/2026-07-12.${ext}`)).text();
+        expect(body).toContain("[REDACTED:github-token]");
+        expect(body).not.toContain("ghp_AbCd");
+        expect(body).not.toContain("ops@corp.example.com");
+      }
     } finally {
       server.close();
     }

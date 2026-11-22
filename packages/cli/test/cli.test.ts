@@ -7,9 +7,10 @@
  *  - `lzo status` reports row counts for every table.
  *  - `lzo tasks` names the last sync and warns when it is older than 24 h.
  *  - `lzo brief` prints nothing for lazyobserver's own runs (skip marker).
+ *  - `lzo report` output and exports are redacted even with redaction off.
  */
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -136,5 +137,30 @@ describe("lzo end-to-end", () => {
   it("brief stays silent under the skip marker", { timeout: 60_000 }, async () => {
     expect((await lzo(["brief"])).stdout).toContain("lazyobserver context");
     expect((await lzo(["brief"], { LAZYOBSERVER_SKIP: "1" })).stdout).toBe("");
+  });
+
+  it("report print and export are redacted with capture redaction off", { timeout: 60_000 }, async () => {
+    await lzo(["redaction", "off"]);
+    const store = await Store.open(path.join(tmp, "db"));
+    await (await store.table(TABLES.dailyMemory)).add([
+      {
+        id: "day-2026-07-12",
+        date: "2026-07-12",
+        kind: "day_doc",
+        workspaces: "[]",
+        title: "secret day",
+        body: "token ghp_AbCdEfGhIjKlMnOpQrStUvWxYz123456 for ops@corp.example.com",
+        session_id: "",
+        created_at: 1,
+        vector: new Array(384).fill(0),
+      },
+    ]);
+    const { stdout } = await lzo(["report", "--date", "2026-07-12"]);
+    expect(stdout).toContain("[REDACTED:github-token]");
+    expect(stdout).not.toContain("ops@corp.example.com");
+    await lzo(["report", "--date", "2026-07-12", "--export", "md"]);
+    const file = readFileSync(path.join(tmp, "exports", "report-2026-07-12.md"), "utf8");
+    expect(file).toContain("[REDACTED:github-token]");
+    expect(file).not.toContain("ghp_AbCd");
   });
 });
