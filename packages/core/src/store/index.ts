@@ -76,11 +76,17 @@ export class Store {
     }
   }
 
-  /** Fold newly-added rows into indexes; prune old versions. Daemon hook. */
-  async optimizeAll(): Promise<void> {
+  /**
+   * Fold newly-added rows into indexes, compact, and prune versions older than
+   * `keepVersionsMs`. Daemon hook. LanceDB's default keeps 7 days of versions,
+   * and compaction rewrites a table this far below the target fragment size
+   * whole, so every pass left a full copy behind: 211 GB for 0.5 GB of rows.
+   */
+  async optimizeAll(keepVersionsMs: number = 60 * 60 * 1000): Promise<void> {
+    const cleanupOlderThan = new Date(Date.now() - keepVersionsMs);
     for (const name of await this.db.tableNames()) {
       const tbl = await this.db.openTable(name);
-      await tbl.optimize();
+      await tbl.optimize({ cleanupOlderThan });
     }
   }
 

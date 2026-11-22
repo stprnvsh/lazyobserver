@@ -7,7 +7,8 @@
  *  - transcript sweep every 3s  (appended lines -> messages/sessions)
  *  - writer flush    every 2s   (batched mergeInserts)
  *  - heartbeat       every 5s   (state file `lzo status` reads)
- *  - maintenance     every 5min (optimize -> folds rows into FTS indexes;
+ *  - maintenance     every 1h   (optimize -> folds rows into FTS indexes,
+ *                                compacts, prunes versions older than 1h;
  *                                creates FTS indexes once tables have data)
  */
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
@@ -154,7 +155,8 @@ export async function runDaemon(): Promise<void> {
   });
   every(2_000, async () => writer.flush());
   every(5_000, beat);
-  every(300_000, async () => {
+  // hourly: each optimize rewrites the small tables whole (~0.5 GB in all)
+  every(3_600_000, async () => {
     const { optimized } = await writer.maintain();
     if (optimized && !ftsCreated) {
       try {
