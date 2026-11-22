@@ -13,6 +13,8 @@
  *    partial trailing lines wait for the next sweep
  *  - one failing file never blocks the others; reading pauses while the
  *    writer holds `highWater` unflushed rows
+ *  - the state file is written only when it changed (it was rewritten every
+ *    3 s), and entries for deleted transcripts are pruned
  *  - on the VERY FIRST scan, pre-existing files start at EOF (no historic
  *    backfill — that's an explicit M3 import, not a surprise CPU burn)
  */
@@ -60,6 +62,8 @@ export class TranscriptTailer {
   private readAt: Record<string, number> = {};
   /** window end offsets waiting for their rows to be durable */
   private unconfirmed = new Map<string, { offset: number; mark: number }[]>();
+  /** state changed since the last save */
+  private dirty = false;
   private stateFile = path.join(paths.home(), "transcript-state.json");
   private readonly windowBytes: number;
   private readonly maxLineBytes: number;
@@ -99,10 +103,29 @@ export class TranscriptTailer {
     for (const [file, windows] of this.unconfirmed) {
       while (windows.length > 0 && this.writer.isDurable(windows[0].mark)) {
         this.state.offsets[file] = windows.shift()!.offset;
+        this.dirty = true;
       }
       if (windows.length === 0) this.unconfirmed.delete(file);
     }
+    if (!this.dirty) return;
     await this.saveState();
+    this.dirty = false;
+  }
+
+  /** Drop entries for transcripts that no longer exist (stat, not the listing). */
+  private async prune(listed: Set<string>): Promise<void> {
+    for (const file of Object.keys(this.state.offsets)) {
+      if (listed.has(file)) continue;
+      try {
+        await stat(file);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") continue;
+        delete this.state.offsets[file];
+        delete this.readAt[file];
+        this.unconfirmed.delete(file);
+        this.dirty = true;
+      }
+    }
   }
 
   async saveState(): Promise<void> {
@@ -129,9 +152,11 @@ export class TranscriptTailer {
   async sweep(): Promise<number> {
     const firstScan = this.state.initializedAt === null;
     let processed = 0;
+    const listed = new Set<string>();
 
     for (const root of this.roots) {
       const files = await this.listTranscripts(root.dir);
+      for (const f of files) listed.add(f);
       this.counters.filesTracked = files.length;
       for (const file of files) {
         // the first scan only records EOF offsets, so it never pauses
@@ -145,7 +170,11 @@ export class TranscriptTailer {
       }
     }
 
-    if (firstScan) this.state.initializedAt = Date.now();
+    if (firstScan) {
+      this.state.initializedAt = Date.now();
+      this.dirty = true;
+    }
+    await this.prune(listed);
     await this.checkpoint();
     return processed;
   }
@@ -164,6 +193,7 @@ export class TranscriptTailer {
     if (this.state.offsets[file] === undefined) {
       // Pre-existing files (first scan ever) start at EOF: no backfill.
       this.state.offsets[file] = this.readAt[file] = firstScan ? size : 0;
+      this.dirty = true;
       if (firstScan) return 0;
     }
     let offset = this.readAt[file] ?? this.state.offsets[file];
