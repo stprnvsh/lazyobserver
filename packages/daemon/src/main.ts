@@ -10,6 +10,8 @@
  *  - writer flush    every 2s   (commits once the oldest queued row is 30s
  *                                old or a full batch is queued)
  *  - heartbeat       every 5s   (state file `lzo status` reads)
+ *  - log housekeeping every 1min (repeat-count lines; rotate daemon.log at
+ *                                10 MB keeping 3 old files)
  *  - maintenance     every 10min (creates missing FTS indexes; the first
  *                                tick at/after 03:00 local compacts the
  *                                tables written since their last compaction
@@ -31,6 +33,7 @@ import {
 import { OTLP_PORT } from "./capture/install.js";
 import { MAX_EMBED_TOKENS, modelTokenCounter, truncateToTokens } from "./ingest/embed.js";
 import { Writer } from "./ingest/writer.js";
+import { DaemonLog, installDaemonLog, rotateLog } from "./log.js";
 import { Maintenance } from "./maintenance.js";
 import { startOtlpServer } from "./otlp.js";
 import { processSpoolOnce } from "./spool.js";
@@ -87,6 +90,8 @@ async function acquireLock(): Promise<void> {
 }
 
 export async function runDaemon(): Promise<void> {
+  const log = new DaemonLog();
+  installDaemonLog(log); // timestamps + repeat collapsing for every console.* line
   for (const dir of allDirs()) await mkdir(dir, { recursive: true });
   await acquireLock();
 
@@ -170,6 +175,10 @@ export async function runDaemon(): Promise<void> {
   });
   every(2_000, async () => writer.flushIfDue());
   every(5_000, beat);
+  every(60_000, async () => {
+    log.flushRepeats();
+    await rotateLog(path.join(paths.logs(), "daemon.log"));
+  });
   every(600_000, async () => {
     const { created, optimized } = await maintenance.tick();
     if (created.length) console.log(`[daemon] FTS indexes created: ${created.join(", ")}`);
@@ -190,6 +199,7 @@ export async function runDaemon(): Promise<void> {
     } catch (err) {
       console.error("[daemon] shutdown error", err);
     }
+    log.flushRepeats();
     process.exit(0);
   };
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
