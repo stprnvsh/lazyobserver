@@ -4,11 +4,21 @@
  * aggregates rolled up into the `sessions` table. Every write runs on one
  * WriteLane, so flushes, memory upserts and maintenance never overlap.
  *
+ * Commit-then-dequeue: rows leave the queue only once their commit succeeds.
+ * A failed commit is retried with doubling backoff; after `maxAttempts` the
+ * rows are parked to `$LAZYOBSERVER_HOME/parked/*.jsonl` and logged, never
+ * dropped. `mark()` + `isDurable()` let the spool and the tailer release
+ * their sources only after the rows they queued are safe.
+ *
  * Idempotency matters because capture is at-least-once by design: a spool
  * file is only deleted after a successful commit, and hook + transcript
  * overlap for prompts. Deterministic ids make replays harmless.
  */
-import { Store, TABLES, type TableName } from "@lazyobserver/core";
+import { randomBytes } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+import { paths, Store, TABLES, type TableName } from "@lazyobserver/core";
 
 import { WriteLane } from "./lane.js";
 
@@ -58,13 +68,32 @@ export interface SessionAggregate {
   cost_usd: number;
 }
 
-const ZERO_VECTOR_TABLES: TableName[] = []; // events/sessions handled explicitly
+export interface WriterOptions {
+  lane?: WriteLane;
+  now?: () => number;
+  /** first retry delay; doubles per failed attempt up to 5 min */
+  backoffMs?: number;
+  /** failed commits before the rows are parked to disk */
+  maxAttempts?: number;
+}
+
+type Row = Record<string, unknown>;
+
+/** a queued row and the sequence number it was queued under */
+interface Pending<T> {
+  seq: number;
+  row: T;
+}
+
+const MAX_BACKOFF_MS = 5 * 60_000;
 
 export class Writer {
-  private eventQueue: EventRow[] = [];
-  private messageQueue: MessageRow[] = [];
+  private eventQueue: Pending<EventRow>[] = [];
+  private messageQueue: Pending<MessageRow>[] = [];
   private sessions = new Map<string, SessionAggregate>();
-  private dirtySessions = new Set<string>();
+  /** session id -> first and last touch seq not yet committed */
+  private dirtySessions = new Map<string, { first: number; last: number }>();
+  private retries = new Map<TableName, { attempts: number; notBefore: number }>();
   private rowsSinceOptimize = 0;
   private ftsCreated = false;
   readonly counters = {
@@ -75,19 +104,45 @@ export class Writer {
     memoryWrites: 0,
   };
 
+  readonly lane: WriteLane;
+  private seq = 0;
+  private readonly now: () => number;
+  private readonly backoffMs: number;
+  private readonly maxAttempts: number;
+
   constructor(
     private readonly store: Store,
     private readonly embed: EmbedFn,
-    readonly lane: WriteLane = new WriteLane(),
-  ) {}
+    opts: WriterOptions = {},
+  ) {
+    this.lane = opts.lane ?? new WriteLane();
+    this.now = opts.now ?? Date.now;
+    this.backoffMs = opts.backoffMs ?? 2_000;
+    this.maxAttempts = opts.maxAttempts ?? 5;
+  }
+
+  /** sequence number of the last row queued so far */
+  mark(): number {
+    return this.seq;
+  }
+
+  /** true once every row queued up to `mark` is committed (or parked) */
+  isDurable(mark: number): boolean {
+    let oldest = Math.min(
+      this.eventQueue[0]?.seq ?? Infinity,
+      this.messageQueue[0]?.seq ?? Infinity,
+    );
+    for (const d of this.dirtySessions.values()) oldest = Math.min(oldest, d.first);
+    return oldest > mark;
+  }
 
   queueEvent(row: EventRow): void {
-    this.eventQueue.push(row);
+    this.eventQueue.push({ seq: ++this.seq, row });
   }
 
   /** vector computed at flush (batch-embedded) */
   queueMessage(row: Omit<MessageRow, "vector">): void {
-    this.messageQueue.push({ ...row, vector: [] });
+    this.messageQueue.push({ seq: ++this.seq, row: { ...row, vector: [] } });
   }
 
   touchSession(patch: Partial<SessionAggregate> & { id: string }): void {
@@ -124,7 +179,10 @@ export class Writer {
     existing.tokens_out += patch.tokens_out ?? 0;
     existing.cost_usd += patch.cost_usd ?? 0;
     this.sessions.set(patch.id, existing);
-    this.dirtySessions.add(patch.id);
+    const seq = ++this.seq;
+    const dirty = this.dirtySessions.get(patch.id);
+    if (dirty) dirty.last = seq;
+    else this.dirtySessions.set(patch.id, { first: seq, last: seq });
   }
 
   get pending(): number {
@@ -141,49 +199,95 @@ export class Writer {
   private async commitPending(): Promise<void> {
     if (this.pending === 0) return;
 
-    if (this.eventQueue.length > 0) {
-      const rows = this.eventQueue.splice(0);
-      const tbl = await this.store.table(TABLES.events);
-      await tbl
-        .mergeInsert("id")
-        .whenMatchedUpdateAll()
-        .whenNotMatchedInsertAll()
-        .execute(rows as unknown as Record<string, unknown>[]);
-      this.counters.events += rows.length;
-      this.rowsSinceOptimize += rows.length;
+    const events = this.eventQueue.map((p) => p.row);
+    if (await this.commit(TABLES.events, events)) {
+      this.eventQueue.splice(0, events.length);
+      this.counters.events += events.length;
     }
 
-    if (this.messageQueue.length > 0) {
-      const rows = this.messageQueue.splice(0);
-      const vectors = await this.embed(rows.map((r) => r.content));
-      rows.forEach((r, i) => (r.vector = vectors[i]));
-      const tbl = await this.store.table(TABLES.messages);
-      await tbl
-        .mergeInsert("id")
-        .whenMatchedUpdateAll()
-        .whenNotMatchedInsertAll()
-        .execute(rows as unknown as Record<string, unknown>[]);
-      this.counters.messages += rows.length;
-      this.rowsSinceOptimize += rows.length;
+    const messages = this.messageQueue.map((p) => p.row);
+    const withVectors = async (rows: MessageRow[]): Promise<MessageRow[]> => {
+      const missing = rows.filter((r) => r.vector.length === 0); // kept across retries
+      const vectors = await this.embed(missing.map((r) => r.content));
+      missing.forEach((r, i) => (r.vector = vectors[i]));
+      return rows;
+    };
+    if (await this.commit(TABLES.messages, messages, withVectors)) {
+      this.messageQueue.splice(0, messages.length);
+      this.counters.messages += messages.length;
     }
 
-    if (this.dirtySessions.size > 0) {
-      const rows = [...this.dirtySessions].map((id) => {
-        const s = this.sessions.get(id)!;
-        return { ...s, summary: "", vector: new Array(384).fill(0) };
-      });
-      this.dirtySessions.clear();
-      const tbl = await this.store.table(TABLES.sessions);
-      await tbl
-        .mergeInsert("id")
-        .whenMatchedUpdateAll()
-        .whenNotMatchedInsertAll()
-        .execute(rows as unknown as Record<string, unknown>[]);
-      this.counters.sessions += rows.length;
+    const upTo = this.seq;
+    const sessions = [...this.dirtySessions.keys()].map((id) => ({
+      ...this.sessions.get(id)!,
+      summary: "",
+      vector: new Array(384).fill(0),
+    }));
+    if (await this.commit(TABLES.sessions, sessions)) {
+      for (const { id } of sessions) {
+        const dirty = this.dirtySessions.get(id)!;
+        if (dirty.last <= upTo) this.dirtySessions.delete(id);
+        else dirty.first = upTo + 1; // touched again while committing
+      }
+      this.counters.sessions += sessions.length;
     }
 
     this.counters.flushes++;
-    void ZERO_VECTOR_TABLES;
+  }
+
+  /**
+   * Write one batch; true when it is durable (committed, or parked after
+   * `maxAttempts` failures) and may leave the queue. Skips while backing off.
+   */
+  private async commit<T extends object>(
+    table: TableName,
+    rows: T[],
+    prepare: (rows: T[]) => Promise<T[]> = async (r) => r,
+  ): Promise<boolean> {
+    if (rows.length === 0) return false;
+    const retry = this.retries.get(table);
+    if (retry && this.now() < retry.notBefore) return false;
+    try {
+      await this.mergeInsert(table, (await prepare(rows)) as Row[]);
+      this.retries.delete(table);
+      if (table !== TABLES.sessions) this.rowsSinceOptimize += rows.length;
+      return true;
+    } catch (err) {
+      const attempts = (retry?.attempts ?? 0) + 1;
+      if (attempts >= this.maxAttempts) {
+        try {
+          const file = await this.park(table, rows as Row[]);
+          console.error(`[writer] ${table}: parked ${rows.length} rows after ${attempts} failed commits -> ${file}:`, err);
+          this.retries.delete(table);
+          return true;
+        } catch (parkErr) {
+          console.error(`[writer] ${table}: parking failed, rows stay queued:`, parkErr);
+        }
+      }
+      const wait = Math.min(this.backoffMs * 2 ** (attempts - 1), MAX_BACKOFF_MS);
+      this.retries.set(table, { attempts, notBefore: this.now() + wait });
+      console.error(`[writer] ${table}: commit failed (attempt ${attempts}/${this.maxAttempts}), retry in ${wait} ms:`, err);
+      return false;
+    }
+  }
+
+  private async mergeInsert(table: TableName, rows: Row[]): Promise<void> {
+    const tbl = await this.store.table(table);
+    await tbl
+      .mergeInsert("id")
+      .whenMatchedUpdateAll()
+      .whenNotMatchedInsertAll()
+      .execute(rows);
+  }
+
+  /** Persist rows that keep failing to commit; vectors are re-embeddable. */
+  private async park(table: TableName, rows: Row[]): Promise<string> {
+    const dir = path.join(paths.home(), "parked");
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, `${table}-${this.now()}-${randomBytes(3).toString("hex")}.jsonl`);
+    const lines = rows.map(({ vector: _vector, ...rest }) => JSON.stringify(rest));
+    await writeFile(file, lines.join("\n") + "\n", "utf8");
+    return file;
   }
 
   /**
