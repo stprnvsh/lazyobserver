@@ -182,8 +182,9 @@ export interface Distillation {
 /** Local HH:MM. */
 const clock = (ts: number): string => new Date(ts).toTimeString().slice(0, 5);
 
+/** The distiller prompt; always redacted (it is handed to `claude -p`). */
 export function buildDistillPrompt(material: DayMaterial): string {
-  return `You are the end-of-day memory distiller for a software engineer's work-observability tool.
+  return redactSecrets(`You are the end-of-day memory distiller for a software engineer's work-observability tool.
 Analyse the day's material below and return ONLY a JSON object (no markdown fence, no prose) with this exact shape:
 {
   "day_doc": {"title": "...", "body": "markdown: what was worked on, what was discussed, the thought process, what the USER contributed vs what the AGENT did, open threads"},
@@ -201,7 +202,7 @@ journal_notes: ${JSON.stringify(material.notes)}
 conversation (sampled across the day; [time session role]):
 ${material.narrative
   .map((n) => `[${clock(n.ts)} ${n.session_id.slice(0, 8)} ${n.role}] ${n.content}`)
-  .join("\n")}`;
+  .join("\n")}`).text;
 }
 
 export type DistillRunner = (prompt: string) => Promise<string>;

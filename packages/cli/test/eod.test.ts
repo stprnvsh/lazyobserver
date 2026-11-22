@@ -12,6 +12,7 @@
  *    enough chunks is represented, thinking and injected text never reach
  *    the prompt, exact repeats appear once.
  *  - The exported day doc file is redacted even with capture redaction off.
+ *  - The distill prompt (a handoff to claude -p) is always redacted.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, readdir, readFile } from "node:fs/promises";
@@ -330,5 +331,23 @@ describe("day doc export", () => {
     expect(file).toBe(path.join(tmp, "exports", `day-${DAY}.md`));
     const text = await readFile(file, "utf8");
     expect(text).toBe("# T\n\npasted [REDACTED:aws-key-id] and [REDACTED:email]\n");
+  });
+});
+
+describe("distill prompt", () => {
+  it("is redacted before it is handed to claude -p", () => {
+    const prompt = buildDistillPrompt({
+      date: DAY,
+      sessions: [],
+      eventStats: {},
+      filesEdited: [],
+      commands: ["export GITHUB_TOKEN=ghp_AbCdEfGhIjKlMnOpQrStUvWxYz123456"],
+      notes: [{ title: "mail", body: "ask ops@corp.example.com" }],
+      narrative: [{ session_id: "s", ts: T0, role: "user", content: "key AKIAIOSFODNN7EXAMPLE" }],
+    });
+    expect(prompt).not.toContain("ghp_AbCd");
+    expect(prompt).not.toContain("ops@corp.example.com");
+    expect(prompt).not.toContain("AKIAIOSFODNN7EXAMPLE");
+    expect(prompt).toContain("[REDACTED:aws-key-id]");
   });
 });

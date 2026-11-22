@@ -5,6 +5,8 @@
  *  - Instead it says there is no recent journal and to run `lzo eod`.
  *  - A day doc within the window is still injected.
  *  - A session in a worktree gets its main repo's memories.
+ *  - The brief is a handoff into a session: always redacted, whatever the
+ *    capture-time setting.
  */
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -108,5 +110,25 @@ describe("buildSessionStartBrief repo memory", () => {
     ]);
     const brief = await buildSessionStartBrief(store, wt);
     expect(brief).toContain("webhook needs the org context");
+  });
+});
+
+describe("buildSessionStartBrief redaction", () => {
+  it("scrubs secrets from journal text it hands to the session", async () => {
+    await (await store.table(TABLES.dailyMemory)).add([
+      {
+        id: "note-secret",
+        date: "2026-07-12",
+        kind: "entry",
+        workspaces: "[]",
+        title: "rotated AKIAIOSFODNN7EXAMPLE for ops@corp.example.com",
+        body: "",
+        session_id: "",
+        created_at: 1,
+        vector: new Array(384).fill(0),
+      },
+    ]);
+    const brief = await buildSessionStartBrief(store, undefined, new Date("2026-07-12T09:00:00"));
+    expect(brief).toContain("rotated [REDACTED:aws-key-id] for [REDACTED:email]");
   });
 });

@@ -10,6 +10,7 @@
 import { resolveMainRepo } from "./attribution.js";
 import { normalizeRepoPath } from "./config.js";
 import { DAY_DOC_MAX_AGE_DAYS, isRecentDayDoc } from "./freshness.js";
+import { redactSecrets } from "./redact.js";
 import { localDate } from "./store/search.js";
 import { Store, TABLES } from "./store/index.js";
 
@@ -86,9 +87,11 @@ export async function buildSessionStartBrief(
 
   if (parts.length === 0) return "";
 
-  const brief =
+  // a handoff into a session: always scrubbed (rows may predate redaction)
+  const brief = redactSecrets(
     "lazyobserver context:\n" +
-    parts.map((p) => `- ${p}`).join("\n") +
-    "\n- Deeper recall: MCP tools memory_search / work_recall / daily_brief. Save insights with memory_save, thought process with journal_note.";
+      parts.map((p) => `- ${p}`).join("\n") +
+      "\n- Deeper recall: MCP tools memory_search / work_recall / daily_brief. Save insights with memory_save, thought process with journal_note.",
+  ).text;
   return brief.length > MAX_CHARS ? brief.slice(0, MAX_CHARS) + "…" : brief;
 }
