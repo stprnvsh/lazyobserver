@@ -12,6 +12,7 @@
  *    writer), then project MEMORY.md blocks per repo.
  */
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 
 import {
@@ -266,6 +267,24 @@ export function offlineDistillation(material: DayMaterial): Distillation {
 // apply
 // --------------------------------------------------------------------------
 
+/**
+ * Stable id for an eod record: (date, kind, normalized title). Re-running eod
+ * for a date then updates the same rows (the daemon upserts by id).
+ */
+export function eodRecordId(
+  prefix: "mem" | "dec",
+  date: string,
+  kind: string,
+  title: string,
+): string {
+  const normalized = String(title ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+  const hash = createHash("sha1")
+    .update(`${kind}\n${normalized}`)
+    .digest("hex")
+    .slice(0, 16);
+  return `${prefix}-eod-${date}-${hash}`;
+}
+
 export interface ApplyResult {
   dayDocId: string;
   memoryIds: string[];
@@ -295,7 +314,7 @@ export async function applyDistillation(
 
   const memoryIds: string[] = [];
   for (const m of d.memory_upserts) {
-    const id = `mem-${now}-${memoryIds.length}-${Math.random().toString(36).slice(2, 6)}`;
+    const id = eodRecordId("mem", date, m.kind || "feature", m.title);
     memoryIds.push(id);
     await queueMemWrite({
       table: TABLES.codebaseMemory,
@@ -317,7 +336,7 @@ export async function applyDistillation(
 
   const decisionIds: string[] = [];
   for (const dec of d.decisions) {
-    const id = `dec-${now}-${decisionIds.length}-${Math.random().toString(36).slice(2, 6)}`;
+    const id = eodRecordId("dec", date, "decision", dec.context);
     decisionIds.push(id);
     await queueMemWrite({
       table: TABLES.decisions,

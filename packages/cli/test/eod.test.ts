@@ -6,6 +6,8 @@
  *    missing keys safely.
  *  - offlineDistillation produces a real day doc with zero LLM.
  *  - applyDistillation writes ONLY spool files (single-writer invariant).
+ *  - Memory and decision ids derive from (date, kind, normalized title), so
+ *    re-running eod for a date updates rows instead of duplicating them.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, readdir, readFile } from "node:fs/promises";
@@ -15,8 +17,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { Store, TABLES } from "@lazyobserver/core";
 
+// the daemon's real ingest path, so row counts are what the store would hold
+import { Writer } from "../../daemon/src/ingest/writer.js";
+import { processSpoolOnce } from "../../daemon/src/spool.js";
 import {
   applyDistillation,
+  eodRecordId,
   gatherDayMaterial,
   offlineDistillation,
   parseDistillation,
@@ -205,5 +211,53 @@ describe("offline + apply", () => {
       ),
     );
     expect(tables.sort()).toEqual(["codebase_memory", "daily_memory", "decisions"]);
+  });
+});
+
+describe("deterministic apply", () => {
+  const fakeEmbed = async (texts: string[]): Promise<number[][]> =>
+    texts.map(() => new Array(384).fill(0.1));
+  const counts = async (): Promise<number[]> =>
+    Promise.all(
+      [TABLES.codebaseMemory, TABLES.decisions, TABLES.dailyMemory].map(
+        async (t) => (await store.table(t)).countRows(),
+      ),
+    );
+
+  it("re-running apply for a date updates rows instead of duplicating", async () => {
+    const writer = new Writer(store, fakeEmbed);
+    const d = {
+      day_doc: { title: "T", body: "B" },
+      memory_upserts: [
+        { kind: "gotcha", title: "Webhook runs without org context", body: "b1", repo: "/r/django" },
+        { kind: "runbook", title: "Redeploy the setup lambda", body: "b2" },
+      ],
+      decisions: [
+        {
+          context: "fallback policy for missing demand",
+          options: ["a", "b"],
+          choice: "a",
+          rationale: "r",
+          proposed_by: "agent",
+          decided_by: "user",
+        },
+      ],
+    };
+    const first = await applyDistillation(d, DAY, ["transcality"]);
+    await processSpoolOnce(writer);
+    const after1 = await counts();
+    const second = await applyDistillation(d, DAY, ["transcality"]);
+    await processSpoolOnce(writer);
+    expect(await counts()).toEqual(after1);
+    expect(second.memoryIds).toEqual(first.memoryIds);
+    expect(second.decisionIds).toEqual(first.decisionIds);
+  });
+
+  it("ids depend on date, kind and the normalized title only", () => {
+    const id = eodRecordId("mem", DAY, "gotcha", "Webhook runs without org context");
+    expect(eodRecordId("mem", DAY, "gotcha", "  webhook RUNS  without org context ")).toBe(id);
+    expect(eodRecordId("mem", "2026-07-11", "gotcha", "Webhook runs without org context")).not.toBe(id);
+    expect(eodRecordId("mem", DAY, "runbook", "Webhook runs without org context")).not.toBe(id);
+    expect(eodRecordId("dec", DAY, "gotcha", "Webhook runs without org context")).not.toBe(id);
   });
 });
