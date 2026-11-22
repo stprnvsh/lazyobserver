@@ -20,6 +20,7 @@ import path from "node:path";
 import {
   cleanNarrative,
   distillWorkDir,
+  isSelfCaptureSession,
   localDate,
   paths,
   redactSecrets,
@@ -60,6 +61,10 @@ const NARRATIVE_BUDGET = 60_000;
 /** Per-chunk cap, so one pasted log cannot eat the budget. */
 const CHUNK_CAP = 700;
 
+/** Rows from lazyobserver's own runs (the distiller) are not day material. */
+const notOwn = (r: Record<string, unknown>): boolean =>
+  !isSelfCaptureSession({ cwd: String(r.repo ?? "") || undefined });
+
 function dayRangeMs(date: string): { from: number; to: number } {
   return {
     from: Date.parse(`${date}T00:00:00`),
@@ -79,7 +84,7 @@ export async function gatherDayMaterial(
       .where(`ended_at >= ${from} AND started_at <= ${to}`)
       .limit(500)
       .toArray()) as Record<string, unknown>[]
-  ).map((s) => ({
+  ).filter(notOwn).map((s) => ({
     id: String(s.id),
     repo: String(s.repo ?? ""),
     workspace: String(s.workspace ?? ""),
@@ -94,11 +99,13 @@ export async function gatherDayMaterial(
     tokens_out: Number(s.tokens_out ?? 0),
   }));
 
-  const events = (await (await store.table(TABLES.events))
-    .query()
-    .where(`ts >= ${from} AND ts <= ${to}`)
-    .limit(20_000)
-    .toArray()) as Record<string, unknown>[];
+  const events = (
+    (await (await store.table(TABLES.events))
+      .query()
+      .where(`ts >= ${from} AND ts <= ${to}`)
+      .limit(20_000)
+      .toArray()) as Record<string, unknown>[]
+  ).filter(notOwn);
   const eventStats: Record<string, number> = {};
   const filesEdited = new Set<string>();
   const commands: string[] = [];
@@ -130,11 +137,11 @@ export async function gatherDayMaterial(
   const messages = (await (await store.table(TABLES.messages))
     .query()
     .where(`ts >= ${from} AND ts <= ${to} AND role != 'thinking'`)
-    .select(["session_id", "ts", "role", "content"])
+    .select(["session_id", "ts", "role", "content", "repo"])
     .toArray()) as Record<string, unknown>[];
   const narrative = sampleNarrative(
     cleanNarrative(
-      messages.map((m) => ({
+      messages.filter(notOwn).map((m) => ({
         session_id: String(m.session_id ?? ""),
         ts: Number(m.ts),
         role: String(m.role),

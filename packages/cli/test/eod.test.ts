@@ -13,6 +13,8 @@
  *    the prompt, exact repeats appear once.
  *  - The exported day doc file is redacted even with capture redaction off.
  *  - The distill prompt (a handoff to claude -p) is always redacted.
+ *  - The distiller's own sessions (run in the distill work dir) are not
+ *    material for the next eod, even if they were captured.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, readdir, readFile } from "node:fs/promises";
@@ -20,7 +22,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { loadConfig, saveConfig, Store, TABLES } from "@lazyobserver/core";
+import {
+  distillWorkDir,
+  loadConfig,
+  saveConfig,
+  Store,
+  TABLES,
+} from "@lazyobserver/core";
 
 // the daemon's real ingest path, so row counts are what the store would hold
 import { Writer } from "../../daemon/src/ingest/writer.js";
@@ -349,5 +357,38 @@ describe("distill prompt", () => {
     expect(prompt).not.toContain("ops@corp.example.com");
     expect(prompt).not.toContain("AKIAIOSFODNN7EXAMPLE");
     expect(prompt).toContain("[REDACTED:aws-key-id]");
+  });
+});
+
+describe("self-capture on read", () => {
+  it("leaves the distiller's own captured session out of the material", async () => {
+    const D = "2026-07-13";
+    const t = Date.parse(`${D}T23:30:00`);
+    const own = distillWorkDir();
+    const session = (id: string, repo: string) => ({
+      id, started_at: t, ended_at: t + 60_000, repo, workspace: "", branch: "", profile: "work",
+      surface: "cli", model: "", tokens_in: 0, tokens_out: 0, cost_usd: 0, summary: "",
+      vector: new Array(384).fill(0),
+    });
+    const message = (id: string, session_id: string, repo: string, content: string) => ({
+      id, session_id, ts: t, role: "user", seq: 0, content, repo, profile: "work",
+      vector: new Array(384).fill(0),
+    });
+    await (await store.table(TABLES.sessions)).add([session("real-1", "/r/django"), session("eod-1", own)]);
+    await (await store.table(TABLES.messages)).add([
+      message("own-m1", "eod-1", own, "You are the end-of-day memory distiller DISTILLER-SENTINEL"),
+      message("real-m1", "real-1", "/r/django", "real work"),
+    ]);
+    await (await store.table(TABLES.events)).add([
+      {
+        id: "own-e1", ts: t, session_id: "eod-1", surface: "cli", actor: "user", kind: "prompt",
+        repo: own, workspace: "", branch: "", task_id: "", payload: "{}",
+        tokens_in: 0, tokens_out: 0, cost_usd: 0,
+      },
+    ]);
+    const m = await gatherDayMaterial(store, D);
+    expect(m.sessions.map((s) => s.id)).toEqual(["real-1"]);
+    expect(m.narrative.map((n) => n.content)).toEqual(["real work"]);
+    expect(m.eventStats).toEqual({});
   });
 });
