@@ -37,7 +37,9 @@ describe("upsertMemoryBlock", () => {
     const out = upsertMemoryBlock(existing, block);
     expect(out.startsWith(existing.trimEnd())).toBe(true);
     expect(out).toContain("lazyobserver:start");
-    expect(out).toContain("[gotcha] WAUT ids");
+    expect(out).toContain("1 active memory");
+    // No per-memory digest: inlining it overflowed MEMORY.md (removed 2026-08-10).
+    expect(out).not.toContain("WAUT ids");
   });
 
   it("replaces only our block on re-projection (idempotent)", () => {
@@ -45,11 +47,12 @@ describe("upsertMemoryBlock", () => {
     const once = upsertMemoryBlock(existing, block);
     const newBlock = renderMemoryBlock([
       { kind: "decision", title: "RLS webhook", body: "org context from payload" },
+      { kind: "gotcha", title: "Lance writers", body: "one writer per table" },
     ]);
     const twice = upsertMemoryBlock(once, newBlock);
     expect(twice).toContain("user header");
-    expect(twice).toContain("[decision] RLS webhook");
-    expect(twice).not.toContain("[gotcha] WAUT ids"); // replaced, not appended
+    expect(twice).toContain("2 active memories");
+    expect(twice).not.toContain("1 active memory"); // replaced, not appended
     expect(twice.match(/lazyobserver:start/g)).toHaveLength(1);
   });
 

@@ -27,14 +27,12 @@ export function renderMemoryBlock(memories: ProjectedMemory[]): string {
     "",
     "Canonical memory lives in lazyobserver. For deep recall use the MCP tools:",
     "`memory_search` (codebase knowledge), `work_recall` (past days/conversations),",
-    "`journal_note` / `memory_save` (write). Top active memories for this repo:",
+    "`journal_note` / `memory_save` (write).",
     "",
+    // No per-memory digest: 30 inlined memories pushed MEMORY.md past the
+    // harness's read limit (removed by hand on 2026-08-10).
+    `${memories.length} active ${memories.length === 1 ? "memory" : "memories"} for this repo, searchable with \`memory_search\`.`,
   ];
-  for (const m of memories.slice(0, 30)) {
-    const hook = m.body.replace(/\s+/g, " ").slice(0, 110);
-    lines.push(`- **[${m.kind}] ${m.title}** — ${hook}${m.body.length > 110 ? "…" : ""}`);
-  }
-  if (memories.length === 0) lines.push("- (none yet)");
   lines.push(END);
   return lines.join("\n");
 }
