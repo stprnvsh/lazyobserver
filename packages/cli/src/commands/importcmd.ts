@@ -6,18 +6,20 @@
  * frontmatter (type -> kind), resolves the repo by matching the project slug
  * against registered workspace repos, and queues spool writes (idempotent —
  * ids derive from file paths, so re-imports update rather than duplicate).
+ * Imported memories whose source file is gone are marked superseded, so
+ * re-running keeps the store in step with the memory dirs.
  */
 import { createHash } from "node:crypto";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { access, readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
-import { loadConfig, repoToSlug } from "@lazyobserver/core";
+import { loadConfig, repoToSlug, Store, TABLES } from "@lazyobserver/core";
 import { queueMemWrite } from "@lazyobserver/daemon/memwrite";
 
 import { mapKind, parseMemoryFile } from "../lib/frontmatter.js";
 import { info, ok, warn } from "../ui.js";
 
-export async function importClaudeMemory(): Promise<void> {
+export async function importClaudeMemory(store?: Store): Promise<void> {
   const cfg = await loadConfig();
   // slug -> repo path, for every registered repo across workspaces
   const slugToRepo = new Map<string, string>();
@@ -79,7 +81,35 @@ export async function importClaudeMemory(): Promise<void> {
     }
   }
 
+  const superseded = await supersedeVanished(store ?? (await Store.open()));
+
   ok(`queued ${queued} memories for import${skipped ? ` (${skipped} skipped)` : ""}`);
+  if (superseded) ok(`${superseded} imported memories superseded (source file gone)`);
   info("the daemon embeds and commits them within a couple of seconds");
   info("re-running is safe — ids derive from file paths (update, not duplicate)");
+}
+
+/** Queue status=superseded for active imported rows whose file is gone. */
+async function supersedeVanished(store: Store): Promise<number> {
+  let rows: Record<string, unknown>[];
+  try {
+    rows = (await (await store.table(TABLES.codebaseMemory))
+      .query()
+      .where("status = 'active' AND source_session LIKE 'import:%'")
+      .toArray()) as Record<string, unknown>[];
+  } catch {
+    return 0; // no store yet: nothing was imported before
+  }
+  let n = 0;
+  for (const row of rows) {
+    const file = String(row.source_session).slice("import:".length);
+    if (await access(file).then(() => true, () => false)) continue;
+    const { vector: _vector, ...rest } = row;
+    await queueMemWrite({
+      table: "codebase_memory",
+      row: { ...rest, status: "superseded", updated_at: Date.now() },
+    });
+    n++;
+  }
+  return n;
 }
