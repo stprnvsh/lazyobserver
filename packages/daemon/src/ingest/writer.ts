@@ -135,6 +135,21 @@ export class Writer {
     this.commitIntervalMs = opts.commitIntervalMs ?? 30_000;
   }
 
+  private isPaused = false;
+
+  /** true while writes are paused (low disk): queued rows wait */
+  get paused(): boolean {
+    return this.isPaused;
+  }
+
+  pause(): void {
+    this.isPaused = true;
+  }
+
+  resume(): void {
+    this.isPaused = false;
+  }
+
   /** sequence number of the last row queued so far */
   mark(): number {
     return this.seq;
@@ -233,7 +248,7 @@ export class Writer {
   }
 
   private async commitPending(): Promise<void> {
-    if (this.pending === 0) return;
+    if (this.pending === 0 || this.isPaused) return;
 
     const events = this.eventQueue.slice(0, this.maxRows).map((p) => p.row);
     if (await this.commit(TABLES.events, events)) {
@@ -342,6 +357,7 @@ export class Writer {
     row: Record<string, unknown>,
     embedText: string,
   ): Promise<void> {
+    if (this.isPaused) throw new Error("writes paused (low disk)");
     const [vector] = await this.embed([embedText || String(row.id)]);
     await this.lane.run(() => this.writeMemoryRow(table, row, vector));
   }

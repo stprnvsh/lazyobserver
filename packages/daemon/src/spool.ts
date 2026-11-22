@@ -195,7 +195,8 @@ export async function processSpoolOnce(
   }
   const waiting = inFlight.get(writer) ?? new Map<string, number>();
   inFlight.set(writer, waiting);
-  const fresh = entries.filter((f) => !waiting.has(f));
+  // while writes are paused (low disk) new files stay on disk, unqueued
+  const fresh = writer.paused ? [] : entries.filter((f) => !waiting.has(f));
 
   const cfgForRedaction = await loadConfig();
   const redactionOn = cfgForRedaction.settings.redaction.enabled;

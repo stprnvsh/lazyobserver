@@ -9,7 +9,9 @@
  *  - transcript sweep every 3s  (appended lines -> messages/sessions)
  *  - writer flush    every 2s   (commits once the oldest queued row is 30s
  *                                old or a full batch is queued)
- *  - heartbeat       every 5s   (state file `lzo status` reads)
+ *  - heartbeat       every 5s   (state file `lzo status` reads; checks free
+ *                                disk: writes pause below 10 GB, resume
+ *                                above 11 GB)
  *  - housekeeping    every 1min (repeat-count lines; rotate daemon.log at
  *                                10 MB keeping 3 old files; delete spool
  *                                temp files abandoned for over 1h)
@@ -33,7 +35,7 @@ import {
 } from "@lazyobserver/core";
 
 import { OTLP_PORT } from "./capture/install.js";
-import { freeDiskBytes, type DaemonHealth } from "./health.js";
+import { DiskGuard, type DaemonHealth } from "./health.js";
 import { MAX_EMBED_TOKENS, modelTokenCounter, truncateToTokens } from "./ingest/embed.js";
 import { Writer } from "./ingest/writer.js";
 import { DaemonLog, installDaemonLog, rotateLog } from "./log.js";
@@ -115,6 +117,8 @@ export async function runDaemon(): Promise<void> {
   const writer = new Writer(store, (texts) => embedder.embed(texts.map(limit)));
   const maintenance = new Maintenance(store, writer.lane);
   await maintenance.load();
+  const disk = new DiskGuard(writer, paths.home()); // pauses writes below 10 GB free
+  await disk.check();
 
   let cfg: Config = await loadConfig();
   const roots = cfg.profiles.map((p) => ({
@@ -156,7 +160,8 @@ export async function runDaemon(): Promise<void> {
         errors24h: log.errorCounts(),
         tailerLagBytes: tailer.counters.lagBytes,
         spoolBacklog: await spoolBacklog(),
-        freeDiskBytes: await freeDiskBytes(paths.home()),
+        freeDiskBytes: await disk.check(),
+        writesPaused: writer.paused,
       },
     };
     await writeFile(stateFile(), JSON.stringify(state, null, 2), "utf8");
@@ -204,6 +209,7 @@ export async function runDaemon(): Promise<void> {
     await cleanStaleSpoolTmp();
   });
   every(600_000, async () => {
+    if (writer.paused) return; // compaction needs free space too
     const { created, optimized } = await maintenance.tick();
     if (created.length) console.log(`[daemon] FTS indexes created: ${created.join(", ")}`);
     if (optimized.length) console.log(`[daemon] compacted: ${optimized.join(", ")}`);

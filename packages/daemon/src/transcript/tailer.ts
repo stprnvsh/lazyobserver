@@ -206,8 +206,10 @@ export class TranscriptTailer {
     }
     let offset = this.readAt[file] ?? this.state.offsets[file];
     this.lag.set(file, Math.max(0, size - offset));
-    // nothing new, or the writer is at its high-water mark (read next sweep)
-    if (size <= offset || this.writer.pending >= this.highWater) return 0;
+    // nothing new, or the writer is full or paused (read on a later sweep)
+    if (size <= offset || this.writer.pending >= this.highWater || this.writer.paused) {
+      return 0;
+    }
     let count = 0;
     const fh = await open(file, "r");
     try {
