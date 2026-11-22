@@ -13,13 +13,16 @@
  */
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 
 import {
   cleanNarrative,
+  distillWorkDir,
   localDate,
   paths,
   sampleNarrative,
+  SKIP_CAPTURE_ENV,
   Store,
   TABLES,
   type NarrativeItem,
@@ -201,10 +204,18 @@ ${material.narrative
 
 export type DistillRunner = (prompt: string) => Promise<string>;
 
-/** Default runner: headless `claude -p` on the user's own account. */
+/**
+ * Default runner: headless `claude -p` on the user's own account. It runs
+ * with the skip marker (hooks write no events) and in the distill work dir
+ * (the tailer recognises its transcript), so eod never captures itself.
+ */
 export const claudeRunner: DistillRunner = (prompt) =>
   new Promise<string>((resolve, reject) => {
+    const cwd = distillWorkDir();
+    mkdirSync(cwd, { recursive: true });
     const child = spawn("claude", ["-p", "--output-format", "json"], {
+      cwd,
+      env: { ...process.env, [SKIP_CAPTURE_ENV]: "1" },
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 600_000,
     });

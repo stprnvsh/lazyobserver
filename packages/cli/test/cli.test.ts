@@ -6,6 +6,7 @@
  *  - `lzo doctor --no-model` exits 0 on a healthy install.
  *  - `lzo status` reports row counts for every table.
  *  - `lzo tasks` names the last sync and warns when it is older than 24 h.
+ *  - `lzo brief` prints nothing for lazyobserver's own runs (skip marker).
  */
 import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -28,9 +29,10 @@ let tmp: string;
 
 function lzo(
   args: string[],
+  env: Record<string, string> = {},
 ): Promise<{ stdout: string; stderr: string }> {
   return run("node", [cliDist, ...args], {
-    env: { ...process.env, LAZYOBSERVER_HOME: tmp, NO_COLOR: "1" },
+    env: { ...process.env, LAZYOBSERVER_HOME: tmp, NO_COLOR: "1", ...env },
   });
 }
 
@@ -129,5 +131,10 @@ describe("lzo end-to-end", () => {
     expect(stdout).toContain("an old task");
     expect(stdout).toContain("last synced 2026-07-10");
     expect(stdout).toMatch(/stale/i);
+  });
+
+  it("brief stays silent under the skip marker", { timeout: 60_000 }, async () => {
+    expect((await lzo(["brief"])).stdout).toContain("lazyobserver context");
+    expect((await lzo(["brief"], { LAZYOBSERVER_SKIP: "1" })).stdout).toBe("");
   });
 });
