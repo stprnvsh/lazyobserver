@@ -271,13 +271,16 @@ export class Writer {
     }
   }
 
+  /** mergeInsert on id; duplicate ids in one batch collapse to the last row */
   private async mergeInsert(table: TableName, rows: Row[]): Promise<void> {
+    const byId = new Map<unknown, Row>();
+    for (const r of rows) byId.set(r.id, r);
     const tbl = await this.store.table(table);
     await tbl
       .mergeInsert("id")
       .whenMatchedUpdateAll()
       .whenNotMatchedInsertAll()
-      .execute(rows);
+      .execute([...byId.values()]);
   }
 
   /** Persist rows that keep failing to commit; vectors are re-embeddable. */

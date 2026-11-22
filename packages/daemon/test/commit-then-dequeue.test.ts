@@ -8,12 +8,16 @@
  *  - mark()/isDurable() tell callers whether everything queued up to a point
  *    is committed (or parked) — the spool and the tailer build on this.
  *  - Rows or session touches queued while a commit is in flight stay queued.
+ *  - Duplicate ids in one batch collapse to the last row (LanceDB's
+ *    mergeInsert would otherwise store both).
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { Store, TABLES } from "@lazyobserver/core";
 
 import { Writer, type EventRow } from "../src/ingest/writer.js";
 import { FakeStore } from "./helpers/fake-store.js";
@@ -163,5 +167,17 @@ describe("commit-then-dequeue", () => {
     await writer.flush();
     expect(fake.rows("sessions")[0].tokens_in).toBe(15);
     expect(writer.isDurable(mark)).toBe(true);
+  });
+
+  it("collapses duplicate ids within a batch to the last row (real LanceDB)", async () => {
+    const store = await Store.open(path.join(tmp, "db-dup"));
+    await store.ensureTables();
+    const writer = new Writer(store, fakeEmbed, { now });
+    writer.queueEvent(event("dup", '{"v":1}'));
+    writer.queueEvent(event("dup", '{"v":2}'));
+    await writer.flush();
+    const rows = await (await store.table(TABLES.events)).query().where("id = 'dup'").toArray();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].payload).toBe('{"v":2}');
   });
 });
