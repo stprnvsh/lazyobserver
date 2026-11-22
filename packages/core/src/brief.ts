@@ -3,11 +3,12 @@
  * Claude Code session (via a SessionStart hook that prints to stdout).
  *
  * Fast by construction: filter-only queries (no embedding, no LLM), small
- * result sets, hard character cap. Content: the latest day-doc summary,
- * recent journal notes, and this repo's top active memories, plus a pointer
- * to the MCP tools for deeper recall.
+ * result sets, hard character cap. Content: the latest day-doc summary (only
+ * if at most DAY_DOC_MAX_AGE_DAYS old), recent journal notes, and this repo's
+ * top active memories, plus a pointer to the MCP tools for deeper recall.
  */
 import { normalizeRepoPath } from "./config.js";
+import { DAY_DOC_MAX_AGE_DAYS, isRecentDayDoc } from "./freshness.js";
 import { localDate } from "./store/search.js";
 import { Store, TABLES } from "./store/index.js";
 
@@ -16,28 +17,38 @@ const MAX_CHARS = 1800;
 export async function buildSessionStartBrief(
   store: Store,
   repoPath: string | undefined,
+  now: Date = new Date(),
 ): Promise<string> {
   const parts: string[] = [];
+  const today = localDate(now);
 
   // latest day document (yesterday's compiled journal, or today's if present)
   const daily = await store.table(TABLES.dailyMemory);
   const dayDocs = (
-    (await daily.query().where("kind = 'day_doc'").limit(500).toArray()) as {
+    (await daily
+      .query()
+      .where("kind = 'day_doc'")
+      .select(["date", "body"])
+      .toArray()) as {
       date: string;
       body: string;
     }[]
   ).sort((a, b) => String(b.date).localeCompare(String(a.date)));
-  if (dayDocs.length > 0) {
-    const d = dayDocs[0];
+  const latest = dayDocs[0];
+  if (latest && isRecentDayDoc(String(latest.date), today)) {
     parts.push(
-      `Last day doc (${d.date}): ${String(d.body).replace(/\s+/g, " ").slice(0, 450)}`,
+      `Last day doc (${latest.date}): ${String(latest.body).replace(/\s+/g, " ").slice(0, 450)}`,
+    );
+  } else {
+    parts.push(
+      `No recent journal (none in the last ${DAY_DOC_MAX_AGE_DAYS} days${latest ? `; newest is ${latest.date}` : ""}). Run \`lzo eod\` to distill the day.`,
     );
   }
 
   // today's journal notes so far
   const todayEntries = (await daily
     .query()
-    .where(`date = '${localDate()}' AND kind = 'entry'`)
+    .where(`date = '${today}' AND kind = 'entry'`)
     .limit(50)
     .toArray()) as { title: string; body: string }[];
   if (todayEntries.length > 0) {

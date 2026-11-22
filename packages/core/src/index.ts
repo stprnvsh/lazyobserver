@@ -41,5 +41,10 @@ export {
   type ProjectedMemory,
 } from "./projection.js";
 export { buildSessionStartBrief } from "./brief.js";
+export {
+  DAY_DOC_MAX_AGE_DAYS,
+  daysBetween,
+  isRecentDayDoc,
+} from "./freshness.js";
 export { getSecret, setSecret } from "./secrets.js";
 export { redactSecrets, redactRecord, type RedactionResult } from "./redact.js";
