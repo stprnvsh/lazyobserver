@@ -7,7 +7,7 @@
  *  - workspaces: named sets of repo folders; a repo may belong to several
  *                workspaces; a workspace may pin ONE profile so company code
  *                never runs on a personal account
- *  - settings:   feature toggles (redaction is OFF by default, by request)
+ *  - settings:   feature toggles (capture redaction is ON by default)
  *
  * Integration tokens (ClickUp/GitHub) do NOT live here — they go to the OS
  * keychain (M4). This file is safe to read/print.
@@ -71,7 +71,7 @@ export const WorkspaceSchema = z.object({
 });
 
 export const SettingsSchema = z.object({
-  redaction: z.object({ enabled: z.boolean() }).default({ enabled: false }),
+  redaction: z.object({ enabled: z.boolean() }).default({ enabled: true }),
   /** Folders scanned for git repos (e.g. ["~"]); see discoverRepos. */
   repoRoots: z.array(z.string()).default([]),
   embeddings: z

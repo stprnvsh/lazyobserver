@@ -4,6 +4,9 @@
  *    AWS key ids, GitHub/Slack/ClickUp/OpenAI tokens, JWTs, Bearer headers,
  *    URL-embedded credentials, private-key blocks, generic password/token
  *    assignments (the exact shapes seen in real sessions).
+ *  - Email addresses are masked; email-shaped non-addresses (git@ remotes,
+ *    icon@2x.png, pkg@1.2.3, action@v4.1.1, @scope/pkg, user@localhost) are
+ *    not.
  *  - Normal prose and code survive untouched.
  *  - redactRecord scrubs every string field of a row and reports hit counts.
  */
@@ -72,6 +75,28 @@ describe("redactSecrets", () => {
     const pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow...\n-----END RSA PRIVATE KEY-----";
     const r = redactSecrets(`key:\n${pem}\ndone`);
     expect(r.text).toBe("key:\n[REDACTED:private-key]\ndone");
+  });
+
+  it("masks email addresses", () => {
+    const r = redactSecrets("ask jane.doe+lzo@mail.example.com or 1419+me@users.noreply.github.com");
+    expect(r.text).toBe("ask [REDACTED:email] or [REDACTED:email]");
+    expect(r.hits).toBe(2);
+    expect(redactSecrets("Co-Authored-By: Bot <noreply@anthropic.com>").text).toBe(
+      "Co-Authored-By: Bot <[REDACTED:email]>",
+    );
+  });
+
+  it("leaves email-shaped non-addresses alone", () => {
+    for (const clean of [
+      "git clone git@github.com:Transcality/infra_module.git",
+      "use icon@2x.png and logo@3x.webp",
+      "pin typescript@5.8.0 and node@20",
+      "uses: actions/checkout@v4.1.1",
+      "import { Store } from '@lazyobserver/core'",
+      "ssh deploy@localhost",
+    ]) {
+      expect(redactSecrets(clean)).toEqual({ text: clean, hits: 0 });
+    }
   });
 
   it("leaves normal prose and code alone", () => {
