@@ -1,6 +1,7 @@
 /**
  * Daemon main loop — the ONLY LanceDB writer (local-fs concurrent writes are
- * unsafe; readers are MVCC-safe).
+ * unsafe; readers are MVCC-safe). Within the daemon every write runs on the
+ * writer's single lane, so the timers below never write at the same time.
  *
  *  - pid lock (refuses a second instance — single-writer invariant)
  *  - spool sweep     every 2s   (hook events -> events)
@@ -104,7 +105,6 @@ export async function runDaemon(): Promise<void> {
   });
 
   let spoolSweeps = 0;
-  let ftsCreated = false;
   let stopping = false;
 
   const beat = async (): Promise<void> => {
@@ -155,18 +155,10 @@ export async function runDaemon(): Promise<void> {
   });
   every(2_000, async () => writer.flush());
   every(5_000, beat);
-  // hourly: each optimize rewrites the small tables whole (~0.5 GB in all)
+  // hourly: each optimize rewrites the small tables whole (~0.5 GB in all);
+  // optimize and FTS creation run on the writer's lane like every write
   every(3_600_000, async () => {
-    const { optimized } = await writer.maintain();
-    if (optimized && !ftsCreated) {
-      try {
-        await store.createFtsIndexes();
-        ftsCreated = true;
-        console.log("[daemon] FTS indexes created");
-      } catch (err) {
-        console.error("[daemon] FTS index creation deferred:", err);
-      }
-    }
+    await writer.maintain();
   });
 
   const shutdown = async (signal: string): Promise<void> => {

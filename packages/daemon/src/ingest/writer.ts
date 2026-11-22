@@ -1,13 +1,16 @@
 /**
  * The single writer. Everything that lands in LanceDB goes through here —
  * batched, idempotent (mergeInsert on `id`), with in-memory session
- * aggregates rolled up into the `sessions` table.
+ * aggregates rolled up into the `sessions` table. Every write runs on one
+ * WriteLane, so flushes, memory upserts and maintenance never overlap.
  *
  * Idempotency matters because capture is at-least-once by design: a spool
  * file is only deleted after a successful commit, and hook + transcript
  * overlap for prompts. Deterministic ids make replays harmless.
  */
 import { Store, TABLES, type TableName } from "@lazyobserver/core";
+
+import { WriteLane } from "./lane.js";
 
 export type EmbedFn = (texts: string[]) => Promise<number[][]>;
 
@@ -63,6 +66,7 @@ export class Writer {
   private sessions = new Map<string, SessionAggregate>();
   private dirtySessions = new Set<string>();
   private rowsSinceOptimize = 0;
+  private ftsCreated = false;
   readonly counters = {
     events: 0,
     messages: 0,
@@ -74,6 +78,7 @@ export class Writer {
   constructor(
     private readonly store: Store,
     private readonly embed: EmbedFn,
+    readonly lane: WriteLane = new WriteLane(),
   ) {}
 
   queueEvent(row: EventRow): void {
@@ -129,7 +134,11 @@ export class Writer {
   }
 
   /** Commit all queued rows. Called on a timer and on shutdown. */
-  async flush(): Promise<void> {
+  flush(): Promise<void> {
+    return this.lane.run(() => this.commitPending());
+  }
+
+  private async commitPending(): Promise<void> {
     if (this.pending === 0) return;
 
     if (this.eventQueue.length > 0) {
@@ -177,12 +186,26 @@ export class Writer {
     void ZERO_VECTOR_TABLES;
   }
 
-  /** Fold fresh rows into FTS/vector indexes; cheap when nothing changed. */
-  async maintain(): Promise<{ optimized: boolean }> {
-    if (this.rowsSinceOptimize === 0) return { optimized: false };
-    this.rowsSinceOptimize = 0;
-    await this.store.optimizeAll();
-    return { optimized: true };
+  /**
+   * Fold fresh rows into FTS/vector indexes; cheap when nothing changed.
+   * Creates the FTS indexes after the first optimize that had data.
+   */
+  maintain(): Promise<{ optimized: boolean }> {
+    return this.lane.run(async () => {
+      if (this.rowsSinceOptimize === 0) return { optimized: false };
+      this.rowsSinceOptimize = 0;
+      await this.store.optimizeAll();
+      if (!this.ftsCreated) {
+        try {
+          await this.store.createFtsIndexes();
+          this.ftsCreated = true;
+          console.log("[daemon] FTS indexes created");
+        } catch (err) {
+          console.error("[daemon] FTS index creation deferred:", err);
+        }
+      }
+      return { optimized: true };
+    });
   }
 
   /**
@@ -196,6 +219,14 @@ export class Writer {
     embedText: string,
   ): Promise<void> {
     const [vector] = await this.embed([embedText || String(row.id)]);
+    await this.lane.run(() => this.writeMemoryRow(table, row, vector));
+  }
+
+  private async writeMemoryRow(
+    table: TableName,
+    row: Record<string, unknown>,
+    vector: number[],
+  ): Promise<void> {
     const tbl = await this.store.table(table);
     await tbl
       .mergeInsert("id")
