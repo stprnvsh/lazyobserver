@@ -7,6 +7,7 @@
  * if at most DAY_DOC_MAX_AGE_DAYS old), recent journal notes, and this repo's
  * top active memories, plus a pointer to the MCP tools for deeper recall.
  */
+import { resolveMainRepo } from "./attribution.js";
 import { normalizeRepoPath } from "./config.js";
 import { DAY_DOC_MAX_AGE_DAYS, isRecentDayDoc } from "./freshness.js";
 import { localDate } from "./store/search.js";
@@ -61,9 +62,9 @@ export async function buildSessionStartBrief(
     );
   }
 
-  // this repo's top active memories
+  // this repo's top active memories (a worktree's are its main repo's)
   if (repoPath) {
-    const repo = normalizeRepoPath(repoPath);
+    const repo = resolveMainRepo(repoPath) ?? normalizeRepoPath(repoPath);
     const mem = await store.table(TABLES.codebaseMemory);
     const rows = (
       (await mem

@@ -4,8 +4,10 @@
  *    months-old journal presented as "last day" misleads every new session.
  *  - Instead it says there is no recent journal and to run `lzo eod`.
  *  - A day doc within the window is still injected.
+ *  - A session in a worktree gets its main repo's memories.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -72,5 +74,39 @@ describe("buildSessionStartBrief day doc", () => {
     expect(brief).not.toContain("Last day doc");
     expect(brief).toContain("No recent journal");
     expect(brief).toContain("lzo eod");
+  });
+});
+
+describe("buildSessionStartBrief repo memory", () => {
+  it("shows the main repo's memories in a worktree session", async () => {
+    const root = realpathSync(tmp);
+    const main = path.join(root, "repo");
+    const wt = path.join(root, "wt", "feature");
+    const git = (...args: string[]): void => {
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], {
+        stdio: "ignore",
+      });
+    };
+    git("init", "-q", main);
+    git("-C", main, "commit", "-q", "--allow-empty", "-m", "init");
+    git("-C", main, "worktree", "add", "-q", wt);
+    await (await store.table(TABLES.codebaseMemory)).add([
+      {
+        id: "cm-main",
+        repo: main,
+        scope: "repo",
+        kind: "gotcha",
+        title: "webhook needs the org context",
+        body: "b",
+        status: "active",
+        supersedes: "",
+        created_at: 1,
+        updated_at: 1,
+        source_session: "s",
+        vector: new Array(384).fill(0),
+      },
+    ]);
+    const brief = await buildSessionStartBrief(store, wt);
+    expect(brief).toContain("webhook needs the org context");
   });
 });

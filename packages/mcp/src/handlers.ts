@@ -10,6 +10,7 @@ import {
   loadConfig,
   localDate,
   normalizeRepoPath,
+  resolveMainRepo,
   smartSearch,
   Store,
   TABLES,
@@ -33,6 +34,11 @@ function esc(v: string): string {
   return v.replace(/'/g, "");
 }
 
+/** Memories belong to the main repo, also when written from a worktree. */
+function repoKey(p: string): string {
+  return resolveMainRepo(p) ?? normalizeRepoPath(p);
+}
+
 // --------------------------------------------------------------------------
 // memory_search — durable codebase knowledge
 // --------------------------------------------------------------------------
@@ -52,7 +58,7 @@ export async function memorySearch(
   const vector = await ctx.embedder.embedOne(args.query);
   const where: string[] = [];
   if (!args.include_superseded) where.push("status = 'active'");
-  if (args.repo) where.push(`repo = '${esc(normalizeRepoPath(args.repo))}'`);
+  if (args.repo) where.push(`repo = '${esc(repoKey(args.repo))}'`);
   if (args.kind) where.push(`kind = '${esc(args.kind)}'`);
 
   const { rows, mode } = await smartSearch(ctx.store, TABLES.codebaseMemory, {
@@ -150,7 +156,7 @@ export async function memorySave(
     table: TABLES.codebaseMemory,
     row: {
       id,
-      repo: args.repo ? normalizeRepoPath(args.repo) : "",
+      repo: args.repo ? repoKey(args.repo) : "",
       scope: args.scope ?? "repo",
       kind: args.kind,
       title: args.title,
