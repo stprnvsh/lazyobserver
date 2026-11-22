@@ -7,7 +7,7 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 
-import { normalizeRepoPath } from "./config.js";
+import { normalizeRepoPath, type Config, type Workspace } from "./config.js";
 
 const CLAUDE_WORKTREES = `${path.sep}.claude${path.sep}worktrees${path.sep}`;
 
@@ -38,4 +38,64 @@ export function resolveMainRepo(p: string): string | null {
   }
   mainRepoCache.set(key, root);
   return root;
+}
+
+/** GitHub org (or user) from a remote URL: ssh, https, ssh://, host alias. */
+export function parseGitHubOrg(url: string): string | null {
+  const m = url.trim().match(/github\.com[\w.-]*[:/]+([^/\s:]+)\/[^/\s]+$/i);
+  return m ? m[1] : null;
+}
+
+const orgCache = new Map<string, string | null>();
+
+/** GitHub org of a repo's `origin` remote; cached per repo. */
+export function githubOrgOf(repoRoot: string): string | null {
+  const cached = orgCache.get(repoRoot);
+  if (cached !== undefined) return cached;
+  let org: string | null = null;
+  try {
+    org = parseGitHubOrg(
+      execFileSync("git", ["-C", repoRoot, "config", "--get", "remote.origin.url"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 5_000,
+      }),
+    );
+  } catch {
+    /* no origin */
+  }
+  orgCache.set(repoRoot, org);
+  return org;
+}
+
+const within = (p: string, repo: string): boolean =>
+  p === repo || p.startsWith(repo + "/");
+
+/**
+ * Workspaces a path belongs to: a listed repo contains the path or its main
+ * repo, or the main repo's origin is on a GitHub org that equals the
+ * workspace name or one of its githubOrgs (case-insensitive).
+ */
+export function workspacesForPath(cfg: Config, p: string): Workspace[] {
+  const target = normalizeRepoPath(p);
+  const main = resolveMainRepo(target);
+  const org = main ? githubOrgOf(main)?.toLowerCase() : undefined;
+  return cfg.workspaces.filter(
+    (w) =>
+      w.repos.some((r) => within(target, r) || (main !== null && within(main, r))) ||
+      (!!org && [w.name, ...w.githubOrgs].some((n) => n.toLowerCase() === org)),
+  );
+}
+
+/** What ingest stores for a cwd: the main repo and comma-joined workspaces. */
+export function attributePath(
+  cfg: Config,
+  cwd: string,
+): { repo: string; workspace: string } {
+  return {
+    repo: resolveMainRepo(cwd) ?? normalizeRepoPath(cwd),
+    workspace: workspacesForPath(cfg, cwd)
+      .map((w) => w.name)
+      .join(","),
+  };
 }

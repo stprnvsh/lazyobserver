@@ -35,6 +35,11 @@ export const WorkspaceSchema = z.object({
   repos: z.array(z.string()).default([]),
   /** Pinned profile name (optional). */
   profile: z.string().optional(),
+  /**
+   * GitHub orgs whose repos belong here even when not listed in `repos`
+   * (an org named like the workspace matches without being listed).
+   */
+  githubOrgs: z.array(z.string()).default([]),
   /** Task-source connections (M4). */
   connections: z
     .object({

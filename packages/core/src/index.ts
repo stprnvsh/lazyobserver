@@ -20,7 +20,13 @@ export {
   type Profile,
   type Workspace,
 } from "./config.js";
-export { resolveMainRepo } from "./attribution.js";
+export {
+  attributePath,
+  githubOrgOf,
+  parseGitHubOrg,
+  resolveMainRepo,
+  workspacesForPath,
+} from "./attribution.js";
 export {
   Embedder,
   EMBEDDING_MODEL,
