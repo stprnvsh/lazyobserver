@@ -10,9 +10,10 @@
  *  - writer flush    every 2s   (commits once the oldest queued row is 30s
  *                                old or a full batch is queued)
  *  - heartbeat       every 5s   (state file `lzo status` reads)
- *  - maintenance     every 1h   (optimize -> folds rows into FTS indexes,
- *                                compacts, prunes versions older than 1h;
- *                                creates FTS indexes once tables have data)
+ *  - maintenance     every 10min (creates missing FTS indexes; the first
+ *                                tick at/after 03:00 local compacts the
+ *                                tables written since their last compaction
+ *                                and prunes versions older than 1h)
  */
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -30,6 +31,7 @@ import {
 import { OTLP_PORT } from "./capture/install.js";
 import { MAX_EMBED_TOKENS, modelTokenCounter, truncateToTokens } from "./ingest/embed.js";
 import { Writer } from "./ingest/writer.js";
+import { Maintenance } from "./maintenance.js";
 import { startOtlpServer } from "./otlp.js";
 import { processSpoolOnce } from "./spool.js";
 import { TranscriptTailer } from "./transcript/tailer.js";
@@ -101,6 +103,8 @@ export async function runDaemon(): Promise<void> {
     },
   );
   const writer = new Writer(store, (texts) => embedder.embed(texts.map(limit)));
+  const maintenance = new Maintenance(store, writer.lane);
+  await maintenance.load();
 
   let cfg: Config = await loadConfig();
   const roots = cfg.profiles.map((p) => ({
@@ -166,10 +170,10 @@ export async function runDaemon(): Promise<void> {
   });
   every(2_000, async () => writer.flushIfDue());
   every(5_000, beat);
-  // hourly: each optimize rewrites the small tables whole (~0.5 GB in all);
-  // optimize and FTS creation run on the writer's lane like every write
-  every(3_600_000, async () => {
-    await writer.maintain();
+  every(600_000, async () => {
+    const { created, optimized } = await maintenance.tick();
+    if (created.length) console.log(`[daemon] FTS indexes created: ${created.join(", ")}`);
+    if (optimized.length) console.log(`[daemon] compacted: ${optimized.join(", ")}`);
   });
 
   const shutdown = async (signal: string): Promise<void> => {

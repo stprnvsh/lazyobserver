@@ -100,8 +100,6 @@ export class Writer {
   /** session id -> first and last touch seq not yet committed */
   private dirtySessions = new Map<string, { first: number; last: number }>();
   private retries = new Map<TableName, { attempts: number; notBefore: number }>();
-  private rowsSinceOptimize = 0;
-  private ftsCreated = false;
   readonly counters = {
     events: 0,
     messages: 0,
@@ -289,7 +287,6 @@ export class Writer {
     try {
       await this.mergeInsert(table, (await prepare(rows)) as Row[]);
       this.retries.delete(table);
-      if (table !== TABLES.sessions) this.rowsSinceOptimize += rows.length;
       return true;
     } catch (err) {
       const attempts = (retry?.attempts ?? 0) + 1;
@@ -333,28 +330,6 @@ export class Writer {
   }
 
   /**
-   * Fold fresh rows into FTS/vector indexes; cheap when nothing changed.
-   * Creates the FTS indexes after the first optimize that had data.
-   */
-  maintain(): Promise<{ optimized: boolean }> {
-    return this.lane.run(async () => {
-      if (this.rowsSinceOptimize === 0) return { optimized: false };
-      this.rowsSinceOptimize = 0;
-      await this.store.optimizeAll();
-      if (!this.ftsCreated) {
-        try {
-          await this.store.createFtsIndexes();
-          this.ftsCreated = true;
-          console.log("[daemon] FTS indexes created");
-        } catch (err) {
-          console.error("[daemon] FTS index creation deferred:", err);
-        }
-      }
-      return { optimized: true };
-    });
-  }
-
-  /**
    * Upsert one memory-plane row (codebase_memory / daily_memory / decisions):
    * embeds the text, mergeInserts by id, and — when the row supersedes an
    * older record — flips that record's status. Low-volume, so not batched.
@@ -379,7 +354,6 @@ export class Writer {
       .whenMatchedUpdateAll()
       .whenNotMatchedInsertAll()
       .execute([{ ...row, vector }] as unknown as Record<string, unknown>[]);
-    this.rowsSinceOptimize++;
 
     const supersedes = String(row.supersedes ?? "");
     if (supersedes && table === TABLES.codebaseMemory) {

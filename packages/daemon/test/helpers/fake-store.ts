@@ -75,13 +75,20 @@ export class FakeStore {
     return [...this.tables.keys()];
   }
 
-  async optimizeAll(): Promise<void> {
-    for (const name of this.tables.keys()) {
-      await this.op(`optimize:${name}`, () => undefined);
-    }
+  /** versions optimizeChanged() reports; `seen` arguments are recorded */
+  versions: Record<string, number> = {};
+  readonly optimizeCalls: Record<string, number>[] = [];
+
+  async optimizeChanged(
+    seen: Record<string, number>,
+  ): Promise<{ versions: Record<string, number>; optimized: string[] }> {
+    return this.op("optimizeChanged", () => {
+      this.optimizeCalls.push({ ...seen });
+      return { versions: { ...this.versions }, optimized: [] };
+    });
   }
 
-  async createFtsIndexes(): Promise<void> {
-    await this.op("createFtsIndexes", () => undefined);
+  async ensureFtsIndexes(): Promise<string[]> {
+    return this.op("ensureFtsIndexes", () => []);
   }
 }

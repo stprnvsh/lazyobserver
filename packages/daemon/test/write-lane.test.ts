@@ -1,7 +1,7 @@
 /**
  * Requirements encoded here:
  *  - Every table write in the daemon goes through ONE serialized lane:
- *    flush mergeInserts, memory upserts, maintenance (optimize) and FTS
+ *    flush mergeInserts, memory upserts, and Maintenance's optimize and FTS
  *    creation. Four timers used to write on their own and LanceDB answered
  *    with "Too many concurrent writers" and "Retryable commit conflict".
  *  - Proven with an instrumented store that counts writes in flight while
@@ -14,6 +14,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { Writer } from "../src/ingest/writer.js";
+import { Maintenance } from "../src/maintenance.js";
 import { queueMemWrite } from "../src/memwrite.js";
 import { processSpoolOnce } from "../src/spool.js";
 import { FakeStore } from "./helpers/fake-store.js";
@@ -68,16 +69,22 @@ describe("one write lane", () => {
   it("maintenance and FTS creation share the lane with a concurrent flush", async () => {
     const fake = new FakeStore(15);
     const writer = new Writer(fake.asStore(), fakeEmbed);
-    writer.queueMessage(message("m-2"));
-    await writer.flush(); // gives maintenance something to optimize
-    fake.maxActive = 0;
+    await writeFile(
+      path.join(tmp, "maintenance-state.json"),
+      JSON.stringify({ lastCompaction: "2026-11-20", versions: {} }), // two nights ago
+    );
+    const maintenance = new Maintenance(fake.asStore(), writer.lane, {
+      now: () => new Date(2026, 10, 22, 4), // past 03:00, so the tick compacts
+    });
+    await maintenance.load();
+    fake.ops.length = 0;
 
     writer.queueMessage(message("m-3"));
     writer.touchSession({ id: "s3", started_at: 1, ended_at: 2 });
-    await Promise.all([writer.maintain(), writer.flush()]);
+    await Promise.all([maintenance.tick(), writer.flush()]);
 
-    expect(fake.ops).toContain("optimize:messages");
-    expect(fake.ops).toContain("createFtsIndexes");
+    expect(fake.ops).toContain("optimizeChanged");
+    expect(fake.ops).toContain("ensureFtsIndexes");
     expect(fake.maxActive).toBe(1);
   });
 });
