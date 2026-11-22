@@ -74,7 +74,11 @@ export class TranscriptTailer {
     filesTracked: 0,
     linesSkipped: 0,
     fileErrors: 0,
+    /** transcript bytes not read yet (as of the last sweep) */
+    lagBytes: 0,
   };
+  /** per file: bytes not read yet */
+  private lag = new Map<string, number>();
 
   constructor(
     /** watch roots: absolute `<configDir>/projects` per profile */
@@ -159,8 +163,6 @@ export class TranscriptTailer {
       for (const f of files) listed.add(f);
       this.counters.filesTracked = files.length;
       for (const file of files) {
-        // the first scan only records EOF offsets, so it never pauses
-        if (!firstScan && this.writer.pending >= this.highWater) break;
         try {
           processed += await this.sweepFile(file, root.profile, firstScan);
         } catch (err) {
@@ -175,6 +177,12 @@ export class TranscriptTailer {
       this.dirty = true;
     }
     await this.prune(listed);
+    let lag = 0;
+    for (const [file, bytes] of this.lag) {
+      if (listed.has(file)) lag += bytes;
+      else this.lag.delete(file);
+    }
+    this.counters.lagBytes = lag;
     await this.checkpoint();
     return processed;
   }
@@ -197,7 +205,9 @@ export class TranscriptTailer {
       if (firstScan) return 0;
     }
     let offset = this.readAt[file] ?? this.state.offsets[file];
-    if (size <= offset) return 0;
+    this.lag.set(file, Math.max(0, size - offset));
+    // nothing new, or the writer is at its high-water mark (read next sweep)
+    if (size <= offset || this.writer.pending >= this.highWater) return 0;
     let count = 0;
     const fh = await open(file, "r");
     try {
@@ -206,6 +216,7 @@ export class TranscriptTailer {
         if (next === offset) break; // partial trailing line: next sweep
         if (text) count += this.ingestLines(text, profile);
         offset = this.readAt[file] = next;
+        this.lag.set(file, size - offset);
         const windows = this.unconfirmed.get(file) ?? [];
         windows.push({ offset, mark: this.writer.mark() });
         this.unconfirmed.set(file, windows);

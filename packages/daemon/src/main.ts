@@ -33,12 +33,13 @@ import {
 } from "@lazyobserver/core";
 
 import { OTLP_PORT } from "./capture/install.js";
+import { freeDiskBytes, type DaemonHealth } from "./health.js";
 import { MAX_EMBED_TOKENS, modelTokenCounter, truncateToTokens } from "./ingest/embed.js";
 import { Writer } from "./ingest/writer.js";
 import { DaemonLog, installDaemonLog, rotateLog } from "./log.js";
 import { Maintenance } from "./maintenance.js";
 import { startOtlpServer } from "./otlp.js";
-import { cleanStaleSpoolTmp, processSpoolOnce } from "./spool.js";
+import { cleanStaleSpoolTmp, processSpoolOnce, spoolBacklog } from "./spool.js";
 import { TranscriptTailer } from "./transcript/tailer.js";
 
 const pidFile = (): string => path.join(paths.home(), "daemon.pid");
@@ -59,6 +60,8 @@ export interface DaemonState {
     otlpEvents: number;
     filesTracked: number;
   };
+  /** absent in states written before this field existed */
+  health?: DaemonHealth;
 }
 
 export async function readDaemonState(): Promise<DaemonState | null> {
@@ -147,6 +150,13 @@ export async function runDaemon(): Promise<void> {
         transcriptLines: tailer.counters.linesParsed,
         otlpEvents,
         filesTracked: tailer.counters.filesTracked,
+      },
+      health: {
+        lastCommit: writer.lastCommit,
+        errors24h: log.errorCounts(),
+        tailerLagBytes: tailer.counters.lagBytes,
+        spoolBacklog: await spoolBacklog(),
+        freeDiskBytes: await freeDiskBytes(paths.home()),
       },
     };
     await writeFile(stateFile(), JSON.stringify(state, null, 2), "utf8");

@@ -293,3 +293,14 @@ export async function cleanStaleSpoolTmp(
   }
   return removed;
 }
+
+/** evt-/mem- files waiting in the spool (health) */
+export async function spoolBacklog(dir: string = paths.spool()): Promise<number> {
+  try {
+    return (await readdir(dir)).filter(
+      (f) => (f.startsWith("evt-") || f.startsWith("mem-")) && f.endsWith(".json"),
+    ).length;
+  } catch {
+    return 0;
+  }
+}

@@ -100,6 +100,8 @@ export class Writer {
   /** session id -> first and last touch seq not yet committed */
   private dirtySessions = new Map<string, { first: number; last: number }>();
   private retries = new Map<TableName, { attempts: number; notBefore: number }>();
+  /** table -> epoch ms of its last successful commit */
+  readonly lastCommit: Partial<Record<TableName, number>> = {};
   readonly counters = {
     events: 0,
     messages: 0,
@@ -287,6 +289,7 @@ export class Writer {
     try {
       await this.mergeInsert(table, (await prepare(rows)) as Row[]);
       this.retries.delete(table);
+      this.lastCommit[table] = this.now();
       return true;
     } catch (err) {
       const attempts = (retry?.attempts ?? 0) + 1;
@@ -364,6 +367,7 @@ export class Writer {
         values: { status: "superseded", updated_at: Date.now() },
       });
     }
+    this.lastCommit[table] = this.now();
     this.counters.memoryWrites++;
   }
 }

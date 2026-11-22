@@ -3,6 +3,8 @@
  *  - SIGTERM drains the write lane: rows still waiting for the 30 s commit
  *    (a hook event, transcript lines) are committed before exit, the spool
  *    file is deleted, the transcript offset is checkpointed.
+ *  - daemon.state.json carries the health block (free disk, spool backlog,
+ *    tailer lag, error counts, last commit per table).
  *  - The daemon exits 0 with no `libc++abi ... mutex lock failed` abort.
  *    12 of 13 live SIGTERMs ended in that abort: process.exit() ran native
  *    static destructors while onnxruntime's threads were alive (reproduced:
@@ -84,7 +86,14 @@ describe("daemon shutdown", () => {
       path.join(home, "spool", "evt-sd1.json"),
       `${JSON.stringify({ hook_event_name: "Stop", session_id: "sess-sd" })}\n`,
     );
-    await sleep(4_000); // one spool sweep (2 s) and one transcript sweep (3 s)
+    await sleep(6_000); // spool sweeps (2 s), a transcript sweep (3 s), a heartbeat (5 s)
+
+    const live = JSON.parse(await readFile(path.join(home, "daemon.state.json"), "utf8"));
+    expect(live.health.freeDiskBytes).toBeGreaterThan(0);
+    expect(live.health.spoolBacklog).toBe(1); // queued, waiting for the 30 s commit
+    expect(live.health.tailerLagBytes).toBe(0);
+    expect(live.health.errors24h).toEqual({});
+    expect(live.health.lastCommit).toEqual({}); // nothing committed before 30 s
 
     child.kill("SIGTERM");
     const { code, signal } = await exited;

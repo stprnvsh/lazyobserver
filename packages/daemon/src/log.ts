@@ -7,6 +7,8 @@
  *    text once digits are ignored, so changing versions or offsets still
  *    match) within the next hour are only counted, and flushRepeats() prints
  *    one "repeated Nx, first …, last …" line for them.
+ *  - errorCounts() reports errors per class ("<tag>:<code or name>") over
+ *    the last 24 h, repeats included, for the daemon's health state.
  *  - installDaemonLog() routes console.* through the log, so every module's
  *    output is timestamped too. Native crashes written straight to fd 2 are
  *    not.
@@ -19,6 +21,7 @@ import { copyFile, rename, stat, truncate } from "node:fs/promises";
 import { format } from "node:util";
 
 const REPEAT_WINDOW_MS = 60 * 60 * 1000;
+const COUNT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 interface Repeat {
   head: string;
@@ -29,6 +32,8 @@ interface Repeat {
 
 export class DaemonLog {
   private readonly repeats = new Map<string, Repeat>();
+  /** class -> minute bucket -> errors */
+  private readonly counts = new Map<string, Map<number, number>>();
   private readonly write: (record: string) => void;
   private readonly now: () => Date;
 
@@ -43,6 +48,7 @@ export class DaemonLog {
 
   error(...args: unknown[]): void {
     const now = this.now();
+    this.count(args, now);
     const key = args
       .map((a) => (a instanceof Error ? `${a.name}: ${a.message}` : String(a)))
       .join(" ")
@@ -58,6 +64,28 @@ export class DaemonLog {
     const text = format(...args);
     this.repeats.set(key, { head: text.split("\n")[0], count: 0, first: now, last: now });
     this.out(text);
+  }
+
+  /** Errors per class over the last 24 h. */
+  errorCounts(): Record<string, number> {
+    const since = Math.floor((this.now().getTime() - COUNT_WINDOW_MS) / 60_000);
+    const out: Record<string, number> = {};
+    for (const [cls, buckets] of this.counts) {
+      for (const minute of buckets.keys()) if (minute < since) buckets.delete(minute);
+      if (buckets.size === 0) this.counts.delete(cls);
+      else out[cls] = [...buckets.values()].reduce((a, b) => a + b, 0);
+    }
+    return out;
+  }
+
+  private count(args: unknown[], now: Date): void {
+    const tag = /^\[([^\]]+)\]/.exec(typeof args[0] === "string" ? args[0] : "")?.[1];
+    const err = args.find((a): a is Error & { code?: string } => a instanceof Error);
+    const cls = `${tag ?? "untagged"}:${err ? (err.code ?? err.name) : "message"}`;
+    const buckets = this.counts.get(cls) ?? new Map<number, number>();
+    const minute = Math.floor(now.getTime() / 60_000);
+    buckets.set(minute, (buckets.get(minute) ?? 0) + 1);
+    this.counts.set(cls, buckets);
   }
 
   /** Print one count line per error repeated since the last call. */

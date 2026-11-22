@@ -5,6 +5,7 @@
  * alive across reboots once installed.
  */
 export { runDaemon, readDaemonState, isAlive, type DaemonState } from "./main.js";
+export type { DaemonHealth } from "./health.js";
 export {
   installCapture,
   uninstallCapture,
