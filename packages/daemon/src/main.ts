@@ -4,9 +4,11 @@
  * writer's single lane, so the timers below never write at the same time.
  *
  *  - pid lock (refuses a second instance — single-writer invariant)
- *  - spool sweep     every 2s   (hook events -> events)
+ *  - spool sweep     every 2s   (hook events -> events; files deleted once
+ *                                their rows are durable)
  *  - transcript sweep every 3s  (appended lines -> messages/sessions)
- *  - writer flush    every 2s   (batched mergeInserts)
+ *  - writer flush    every 2s   (commits once the oldest queued row is 30s
+ *                                old or a full batch is queued)
  *  - heartbeat       every 5s   (state file `lzo status` reads)
  *  - maintenance     every 1h   (optimize -> folds rows into FTS indexes,
  *                                compacts, prunes versions older than 1h;
@@ -156,13 +158,13 @@ export async function runDaemon(): Promise<void> {
 
   every(2_000, async () => {
     spoolSweeps++;
-    await processSpoolOnce(writer);
+    await processSpoolOnce(writer, { flush: false });
   });
   every(3_000, async () => {
     cfg = await loadConfig(); // pick up new workspaces/repos without restart
     await tailer.sweep();
   });
-  every(2_000, async () => writer.flush());
+  every(2_000, async () => writer.flushIfDue());
   every(5_000, beat);
   // hourly: each optimize rewrites the small tables whole (~0.5 GB in all);
   // optimize and FTS creation run on the writer's lane like every write

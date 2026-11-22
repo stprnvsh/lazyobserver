@@ -79,6 +79,8 @@ export interface WriterOptions {
   maxRowsPerFlush?: number;
   /** texts per embed call (tokenizer tensors grow with the batch) */
   embedBatch?: number;
+  /** flushIfDue() commits once the oldest queued row is this old */
+  commitIntervalMs?: number;
 }
 
 type Row = Record<string, unknown>;
@@ -115,6 +117,9 @@ export class Writer {
   private readonly maxAttempts: number;
   private readonly maxRows: number;
   private readonly embedBatch: number;
+  private readonly commitIntervalMs: number;
+  /** when the oldest uncommitted row was queued (reset after each flush) */
+  private waitingSince: number | null = null;
 
   constructor(
     private readonly store: Store,
@@ -127,6 +132,7 @@ export class Writer {
     this.maxAttempts = opts.maxAttempts ?? 5;
     this.maxRows = opts.maxRowsPerFlush ?? 2_000;
     this.embedBatch = opts.embedBatch ?? 32;
+    this.commitIntervalMs = opts.commitIntervalMs ?? 30_000;
   }
 
   /** sequence number of the last row queued so far */
@@ -146,11 +152,13 @@ export class Writer {
 
   queueEvent(row: EventRow): void {
     this.eventQueue.push({ seq: ++this.seq, row });
+    this.waitingSince ??= this.now();
   }
 
   /** vector computed at flush (batch-embedded) */
   queueMessage(row: Omit<MessageRow, "vector">): void {
     this.messageQueue.push({ seq: ++this.seq, row: { ...row, vector: [] } });
+    this.waitingSince ??= this.now();
   }
 
   touchSession(patch: Partial<SessionAggregate> & { id: string }): void {
@@ -188,6 +196,7 @@ export class Writer {
     existing.cost_usd += patch.cost_usd ?? 0;
     this.sessions.set(patch.id, existing);
     const seq = ++this.seq;
+    this.waitingSince ??= this.now();
     const dirty = this.dirtySessions.get(patch.id);
     if (dirty) dirty.last = seq;
     else this.dirtySessions.set(patch.id, { first: seq, last: seq });
@@ -199,9 +208,28 @@ export class Writer {
     );
   }
 
-  /** Commit all queued rows. Called on a timer and on shutdown. */
+  /**
+   * Timer entry point: commit once the oldest queued row has waited
+   * `commitIntervalMs`, or at once when a full batch is queued. Each commit
+   * is a new table version, and versions pile up until the nightly
+   * compaction (2,000 small commits measured 137 MB of manifests).
+   */
+  flushIfDue(): Promise<void> {
+    if (this.waitingSince === null) return Promise.resolve();
+    const full =
+      this.eventQueue.length >= this.maxRows || this.messageQueue.length >= this.maxRows;
+    if (!full && this.now() - this.waitingSince < this.commitIntervalMs) {
+      return Promise.resolve();
+    }
+    return this.flush();
+  }
+
+  /** Commit queued rows now (up to maxRowsPerFlush per table). */
   flush(): Promise<void> {
-    return this.lane.run(() => this.commitPending());
+    return this.lane.run(async () => {
+      await this.commitPending();
+      this.waitingSince = this.pending > 0 ? this.now() : null;
+    });
   }
 
   private async commitPending(): Promise<void> {
