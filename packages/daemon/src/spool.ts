@@ -3,8 +3,10 @@
  *
  * Each spool file is one hook firing: the hook JSON payload (as Claude Code
  * wrote it to the script's stdin) followed by a final `_lzo` envelope line
- * (surface hints + timestamp). Files are deleted only AFTER a successful
- * flush — at-least-once, made harmless by filename-derived deterministic ids.
+ * (surface hints + timestamp). Files are deleted only AFTER the rows they
+ * produced are durable (Writer.isDurable) — at-least-once, made harmless by
+ * filename-derived deterministic ids. Until then they are "in flight" and
+ * not queued again.
  */
 import { readdir, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
@@ -172,8 +174,18 @@ export function toEventRow(
   };
 }
 
-/** One sweep: parse every spool file, queue rows, flush, delete files. */
-export async function processSpoolOnce(writer: Writer): Promise<number> {
+/** spool files whose rows are queued but not yet durable: name -> mark */
+const inFlight = new WeakMap<Writer, Map<string, number>>();
+
+/**
+ * One sweep: parse every new spool file and queue its rows, flush (unless
+ * `flush: false` — the daemon's timer flushes), then delete the files whose
+ * rows are durable.
+ */
+export async function processSpoolOnce(
+  writer: Writer,
+  opts: { flush?: boolean } = {},
+): Promise<number> {
   const dir = paths.spool();
   let entries: string[];
   try {
@@ -181,47 +193,42 @@ export async function processSpoolOnce(writer: Writer): Promise<number> {
   } catch {
     return 0;
   }
+  const waiting = inFlight.get(writer) ?? new Map<string, number>();
+  inFlight.set(writer, waiting);
+  const fresh = entries.filter((f) => !waiting.has(f));
 
   const cfgForRedaction = await loadConfig();
   const redactionOn = cfgForRedaction.settings.redaction.enabled;
 
   // memory-plane writes queued by MCP / import / eod (single-writer protocol)
-  const memFiles = entries.filter(isMemFile);
+  const memFiles = fresh.filter(isMemFile);
   let memIngested = 0;
   for (const file of memFiles) {
     try {
       const content = await readFile(path.join(dir, file), "utf8");
       const write = JSON.parse(content) as MemWrite;
-      if (write.table && write.row && typeof write.row.id === "string") {
+      if (write.table === "events" && typeof write.row?.id === "string") {
+        // events carry no vector — go through the batched event queue
         const row = redactionOn ? redactRecord(write.row).row : write.row;
-        if (write.table === "events") {
-          // events carry no vector — go through the batched event queue
-          writer.queueEvent(row as unknown as EventRow);
-        } else {
-          await writer.upsertMemoryRow(
-            write.table,
-            row,
-            embeddingText(write.table, row),
-          );
+        writer.queueEvent(row as unknown as EventRow);
+        waiting.set(file, writer.mark());
+      } else {
+        if (write.table && write.row && typeof write.row.id === "string") {
+          const row = redactionOn ? redactRecord(write.row).row : write.row;
+          // commits on the write lane before returning
+          await writer.upsertMemoryRow(write.table, row, embeddingText(write.table, row));
         }
+        await unlink(path.join(dir, file)).catch(() => undefined);
       }
-      await unlink(path.join(dir, file)).catch(() => undefined);
       memIngested++;
     } catch {
-      /* unreadable right now — retry next sweep */
+      /* unreadable or not committed right now — retry next sweep */
     }
   }
 
-  const files = entries.filter(
-    (f) => f.startsWith("evt-") && f.endsWith(".json"),
-  );
-  if (files.length === 0) {
-    if (memIngested > 0) await writer.flush(); // events routed via mem files
-    return memIngested;
-  }
-
-  const cfg = await loadConfig();
-  const ingested: string[] = [];
+  const files = fresh.filter((f) => f.startsWith("evt-") && f.endsWith(".json"));
+  const cfg = cfgForRedaction; // one config read per sweep
+  let ingested = 0;
   for (const file of files) {
     try {
       const content = await readFile(path.join(dir, file), "utf8");
@@ -240,14 +247,19 @@ export async function processSpoolOnce(writer: Writer): Promise<number> {
           });
         }
       }
-      ingested.push(file); // unparsable files are removed too (never re-loop)
+      // unparsable files are released too (never re-loop)
+      waiting.set(file, writer.mark());
+      ingested++;
     } catch {
       /* unreadable right now — retry next sweep */
     }
   }
-  await writer.flush();
-  await Promise.all(
-    ingested.map((f) => unlink(path.join(dir, f)).catch(() => undefined)),
-  );
-  return ingested.length + memIngested;
+
+  if ((opts.flush ?? true) && waiting.size > 0) await writer.flush();
+  for (const [file, mark] of waiting) {
+    if (!writer.isDurable(mark)) continue;
+    await unlink(path.join(dir, file)).catch(() => undefined);
+    waiting.delete(file);
+  }
+  return ingested + memIngested;
 }
