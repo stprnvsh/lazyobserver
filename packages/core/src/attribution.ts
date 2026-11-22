@@ -5,6 +5,7 @@
  * workspace. Git calls are cached per path: the daemon sees few distinct cwds.
  */
 import { execFileSync } from "node:child_process";
+import { readdirSync, type Dirent } from "node:fs";
 import path from "node:path";
 
 import { normalizeRepoPath, type Config, type Workspace } from "./config.js";
@@ -98,4 +99,35 @@ export function attributePath(
       .map((w) => w.name)
       .join(","),
   };
+}
+
+
+/**
+ * Git repos under `roots`, down to `maxDepth` levels: directories holding a
+ * `.git` directory. Worktrees and submodules (a `.git` file) are skipped,
+ * since they resolve to their main repo; hidden dirs and node_modules are
+ * not entered.
+ */
+export function discoverRepos(roots: string[], maxDepth = 2): string[] {
+  const found = new Set<string>();
+  const walk = (dir: string, depth: number): void => {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    if (entries.some((e) => e.name === ".git" && e.isDirectory())) {
+      found.add(dir);
+      return;
+    }
+    if (depth >= maxDepth) return;
+    for (const e of entries) {
+      if (e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules") {
+        walk(path.join(dir, e.name), depth + 1);
+      }
+    }
+  };
+  for (const root of roots) walk(normalizeRepoPath(root), 0);
+  return [...found].sort();
 }

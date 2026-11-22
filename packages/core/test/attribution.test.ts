@@ -9,15 +9,18 @@
  *  - Workspaces come from explicit config (path or main repo inside a listed
  *    repo) plus the GitHub org of the repo's origin remote (matching the
  *    workspace name or its githubOrgs), so unlisted repos still attribute.
+ *  - discoverRepos finds repos under configured roots to a depth limit,
+ *    skipping worktrees/submodules (`.git` file), hidden dirs, node_modules.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   attributePath,
+  discoverRepos,
   parseGitHubOrg,
   resolveMainRepo,
   workspacesForPath,
@@ -126,5 +129,19 @@ describe("workspacesForPath", () => {
       repo: path.join(tmp, "not-a-repo", "sub"),
       workspace: "explicit",
     });
+  });
+});
+
+describe("discoverRepos", () => {
+  it("finds repos under the roots, to the depth limit", () => {
+    const root = path.join(tmp, "code");
+    for (const d of ["a", "b/c", "b/d/e", ".hidden/x", "node_modules/y"]) {
+      mkdirSync(path.join(root, d, ".git"), { recursive: true });
+    }
+    mkdirSync(path.join(root, "wt-1"), { recursive: true });
+    writeFileSync(path.join(root, "wt-1", ".git"), "gitdir: /elsewhere\n");
+    expect(discoverRepos([root])).toEqual([path.join(root, "a"), path.join(root, "b", "c")]);
+    expect(discoverRepos([root], 3)).toContain(path.join(root, "b", "d", "e"));
+    expect(discoverRepos([path.join(tmp, "missing")])).toEqual([]);
   });
 });

@@ -72,6 +72,8 @@ export const WorkspaceSchema = z.object({
 
 export const SettingsSchema = z.object({
   redaction: z.object({ enabled: z.boolean() }).default({ enabled: false }),
+  /** Folders scanned for git repos (e.g. ["~"]); see discoverRepos. */
+  repoRoots: z.array(z.string()).default([]),
   embeddings: z
     .object({
       model: z.string(),

@@ -4,6 +4,8 @@
  *  - Re-importing is idempotent: ids derive from the file path.
  *  - A memory whose source file disappeared is marked superseded, once; the
  *    other imported memories and non-imported memories stay unchanged.
+ *  - Memory dirs of repos discovered under settings.repoRoots get that repo
+ *    path, not "" (only explicitly listed repos were mapped before).
  * Rows go through the daemon's real spool ingest, as in production.
  */
 import { mkdtempSync, rmSync } from "node:fs";
@@ -12,7 +14,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { saveConfig, ConfigSchema, Store, TABLES } from "@lazyobserver/core";
+import {
+  ConfigSchema,
+  loadConfig,
+  repoToSlug,
+  saveConfig,
+  Store,
+  TABLES,
+} from "@lazyobserver/core";
 
 import { Writer } from "../../daemon/src/ingest/writer.js";
 import { processSpoolOnce } from "../../daemon/src/spool.js";
@@ -110,5 +119,28 @@ describe("import claude-memory", () => {
     await importClaudeMemory(store); // superseding happens once
     await processSpoolOnce(writer);
     expect(await rows()).toEqual(after);
+  });
+});
+
+describe("import claude-memory for discovered repos", () => {
+  it("maps a memory dir to a repo found under settings.repoRoots", async () => {
+    const repo = path.join(tmp, "code", "infra_module");
+    await mkdir(path.join(repo, ".git"), { recursive: true });
+    const cfg = await loadConfig();
+    cfg.settings.repoRoots = [path.join(tmp, "code")];
+    await saveConfig(cfg);
+    const dir = path.join(tmp, "claude", "projects", repoToSlug(repo), "memory");
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "infra.md"), "---\ndescription: memory infra\n---\nbody\n");
+
+    await importClaudeMemory(store);
+    await processSpoolOnce(writer);
+    const [row] = await (await store.table(TABLES.codebaseMemory))
+      .query()
+      .where("title = 'memory infra'")
+      .select(["repo", "scope"])
+      .toArray();
+    expect(row.repo).toBe(repo);
+    expect(row.scope).toBe("repo");
   });
 });

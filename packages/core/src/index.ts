@@ -22,6 +22,7 @@ export {
 } from "./config.js";
 export {
   attributePath,
+  discoverRepos,
   githubOrgOf,
   parseGitHubOrg,
   resolveMainRepo,

@@ -4,7 +4,8 @@
  *
  * Scans every profile's `<configDir>/projects/<slug>/memory/*.md`, maps the
  * frontmatter (type -> kind), resolves the repo by matching the project slug
- * against registered workspace repos, and queues spool writes (idempotent —
+ * against registered workspace repos and repos discovered under
+ * settings.repoRoots, and queues spool writes (idempotent —
  * ids derive from file paths, so re-imports update rather than duplicate).
  * Imported memories whose source file is gone are marked superseded, so
  * re-running keeps the store in step with the memory dirs.
@@ -13,7 +14,13 @@ import { createHash } from "node:crypto";
 import { access, readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
-import { loadConfig, repoToSlug, Store, TABLES } from "@lazyobserver/core";
+import {
+  discoverRepos,
+  loadConfig,
+  repoToSlug,
+  Store,
+  TABLES,
+} from "@lazyobserver/core";
 import { queueMemWrite } from "@lazyobserver/daemon/memwrite";
 
 import { mapKind, parseMemoryFile } from "../lib/frontmatter.js";
@@ -23,6 +30,9 @@ export async function importClaudeMemory(store?: Store): Promise<void> {
   const cfg = await loadConfig();
   // slug -> repo path, for every registered repo across workspaces
   const slugToRepo = new Map<string, string>();
+  for (const repo of discoverRepos(cfg.settings.repoRoots)) {
+    slugToRepo.set(repoToSlug(repo), repo);
+  }
   for (const ws of cfg.workspaces) {
     for (const repo of ws.repos) slugToRepo.set(repoToSlug(repo), repo);
   }
