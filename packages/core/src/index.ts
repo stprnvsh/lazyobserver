@@ -56,5 +56,12 @@ export {
   taskSyncStatus,
   type TaskSyncStatus,
 } from "./freshness.js";
+export {
+  captureSkipped,
+  distillWorkDir,
+  isSelfCaptureSession,
+  SKIP_CAPTURE_ENV,
+  withSkipGuard,
+} from "./selfcapture.js";
 export { getSecret, setSecret } from "./secrets.js";
 export { redactSecrets, redactRecord, type RedactionResult } from "./redact.js";
