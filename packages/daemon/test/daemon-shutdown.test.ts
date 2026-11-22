@@ -5,7 +5,9 @@
  *    file is deleted, the transcript offset is checkpointed.
  *  - daemon.state.json carries the health block (free disk, spool backlog,
  *    tailer lag, error counts, last commit per table).
- *  - The daemon exits 0 with no `libc++abi ... mutex lock failed` abort.
+ *  - The daemon exits 0 with no `libc++abi ... mutex lock failed` abort,
+ *    even with an OTLP exporter holding a keep-alive connection open and
+ *    another stalled mid-request (shutdown stops waiting for it after 2 s).
  *    12 of 13 live SIGTERMs ended in that abort: process.exit() ran native
  *    static destructors while onnxruntime's threads were alive (reproduced:
  *    5/5 with the embedder loaded, 0/5 without it).
@@ -15,6 +17,8 @@
  * receiver binds an ephemeral port so a running daemon is never disturbed.
  */
 import { execFileSync, spawn } from "node:child_process";
+import http from "node:http";
+import net from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -95,8 +99,27 @@ describe("daemon shutdown", () => {
     expect(live.health.errors24h).toEqual({});
     expect(live.health.lastCommit).toEqual({}); // nothing committed before 30 s
 
+    // a session's OTLP exporter keeps its connection alive
+    const agent = new http.Agent({ keepAlive: true });
+    await new Promise<void>((resolve, reject) => {
+      const req = http.request(
+        { host: "127.0.0.1", port: live.otlpPort, path: "/v1/logs", method: "POST", agent },
+        (res) => res.resume().on("end", () => resolve()),
+      );
+      req.on("error", reject);
+      req.end("{}");
+    });
+
+    // ...and one stalls halfway through sending a request body
+    const stalled = net.connect(live.otlpPort, "127.0.0.1");
+    await new Promise((r) => stalled.once("connect", r));
+    stalled.write("POST /v1/logs HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{\"res");
+    stalled.on("error", () => undefined);
+
     child.kill("SIGTERM");
     const { code, signal } = await exited;
+    agent.destroy();
+    stalled.destroy();
 
     expect(output).not.toContain("libc++abi");
     expect({ code, signal }).toEqual({ code: 0, signal: null });

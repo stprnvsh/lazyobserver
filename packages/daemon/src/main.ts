@@ -228,7 +228,11 @@ export async function runDaemon(): Promise<void> {
     console.log(`[daemon] ${signal} — draining writes and exiting`);
     for (const t of timers) clearInterval(t);
     await Promise.all(running);
-    await new Promise<void>((resolve) => otlp.close(() => resolve()));
+    // close() also drops idle keep-alive sockets; a request still arriving
+    // (an exporter stalled mid-body) would hold it open, so cut it after 2 s
+    const closed = new Promise<void>((resolve) => otlp.close(() => resolve()));
+    await Promise.race([closed, new Promise((r) => setTimeout(r, 2_000).unref())]);
+    otlp.closeAllConnections();
     try {
       await processSpoolOnce(writer); // queue late spool files, flush, delete durable ones
       for (let i = 0; i < 10 && writer.pending > 0; i++) await writer.flush();
