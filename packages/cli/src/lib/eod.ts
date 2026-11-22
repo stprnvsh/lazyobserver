@@ -16,10 +16,13 @@ import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 
 import {
+  cleanNarrative,
   localDate,
   paths,
+  sampleNarrative,
   Store,
   TABLES,
+  type NarrativeItem,
 } from "@lazyobserver/core";
 import { queueMemWrite } from "@lazyobserver/daemon/memwrite";
 
@@ -44,8 +47,13 @@ export interface DayMaterial {
   filesEdited: string[];
   commands: string[];
   notes: { title: string; body: string }[];
-  narrative: { role: string; content: string }[]; // capped conversation text
+  narrative: NarrativeItem[]; // whole-day sample of the conversation
 }
+
+/** Characters of conversation handed to the distiller. */
+const NARRATIVE_BUDGET = 60_000;
+/** Per-chunk cap, so one pasted log cannot eat the budget. */
+const CHUNK_CAP = 700;
 
 function dayRangeMs(date: string): { from: number; to: number } {
   return {
@@ -112,23 +120,24 @@ export async function gatherDayMaterial(
       .toArray()) as Record<string, unknown>[]
   ).map((n) => ({ title: String(n.title ?? ""), body: String(n.body ?? "") }));
 
-  const messages = (
-    (await (await store.table(TABLES.messages))
-      .query()
-      .where(`ts >= ${from} AND ts <= ${to}`)
-      .limit(4_000)
-      .toArray()) as Record<string, unknown>[]
-  ).sort((a, b) => Number(a.ts) - Number(b.ts));
-
-  // Cap the narrative: keep it representative, newest-complete, ~60KB.
-  const narrative: { role: string; content: string }[] = [];
-  let budget = 60_000;
-  for (const m of messages) {
-    const content = String(m.content ?? "").slice(0, 700);
-    if (budget - content.length < 0) break;
-    budget -= content.length;
-    narrative.push({ role: String(m.role), content });
-  }
+  // All of the day's chunks (no limit: a limit before sorting kept whatever
+  // LanceDB returned first), then cleaned and sampled evenly over the day.
+  const messages = (await (await store.table(TABLES.messages))
+    .query()
+    .where(`ts >= ${from} AND ts <= ${to} AND role != 'thinking'`)
+    .select(["session_id", "ts", "role", "content"])
+    .toArray()) as Record<string, unknown>[];
+  const narrative = sampleNarrative(
+    cleanNarrative(
+      messages.map((m) => ({
+        session_id: String(m.session_id ?? ""),
+        ts: Number(m.ts),
+        role: String(m.role),
+        content: String(m.content ?? ""),
+      })),
+    ).map((n) => ({ ...n, content: n.content.slice(0, CHUNK_CAP) })),
+    NARRATIVE_BUDGET,
+  );
 
   return {
     date,
@@ -165,6 +174,9 @@ export interface Distillation {
   }[];
 }
 
+/** Local HH:MM. */
+const clock = (ts: number): string => new Date(ts).toTimeString().slice(0, 5);
+
 export function buildDistillPrompt(material: DayMaterial): string {
   return `You are the end-of-day memory distiller for a software engineer's work-observability tool.
 Analyse the day's material below and return ONLY a JSON object (no markdown fence, no prose) with this exact shape:
@@ -181,8 +193,10 @@ event_counts: ${JSON.stringify(material.eventStats)}
 files_edited: ${JSON.stringify(material.filesEdited)}
 commands_sample: ${JSON.stringify(material.commands.slice(0, 30))}
 journal_notes: ${JSON.stringify(material.notes)}
-conversation:
-${material.narrative.map((n) => `[${n.role}] ${n.content}`).join("\n")}`;
+conversation (sampled across the day; [time session role]):
+${material.narrative
+  .map((n) => `[${clock(n.ts)} ${n.session_id.slice(0, 8)} ${n.role}] ${n.content}`)
+  .join("\n")}`;
 }
 
 export type DistillRunner = (prompt: string) => Promise<string>;

@@ -8,6 +8,9 @@
  *  - applyDistillation writes ONLY spool files (single-writer invariant).
  *  - Memory and decision ids derive from (date, kind, normalized title), so
  *    re-running eod for a date updates rows instead of duplicating them.
+ *  - The narrative covers the whole day within budget: every session with
+ *    enough chunks is represented, thinking and injected text never reach
+ *    the prompt, exact repeats appear once.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, readdir, readFile } from "node:fs/promises";
@@ -22,6 +25,7 @@ import { Writer } from "../../daemon/src/ingest/writer.js";
 import { processSpoolOnce } from "../../daemon/src/spool.js";
 import {
   applyDistillation,
+  buildDistillPrompt,
   eodRecordId,
   gatherDayMaterial,
   offlineDistillation,
@@ -259,5 +263,55 @@ describe("deterministic apply", () => {
     expect(eodRecordId("mem", "2026-07-11", "gotcha", "Webhook runs without org context")).not.toBe(id);
     expect(eodRecordId("mem", DAY, "runbook", "Webhook runs without org context")).not.toBe(id);
     expect(eodRecordId("dec", DAY, "gotcha", "Webhook runs without org context")).not.toBe(id);
+  });
+});
+
+describe("narrative coverage on a busy day", () => {
+  const BUSY = "2026-07-11";
+  const at = (h: number, m = 0): number =>
+    Date.parse(`${BUSY}T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00`);
+  const msg = (session_id: string, ts: number, role: string, content: string, n: number) => ({
+    id: `busy-${session_id}-${n}`,
+    session_id,
+    ts,
+    role,
+    seq: 0,
+    content,
+    repo: "/r/django",
+    profile: "work",
+    vector: new Array(384).fill(0),
+  });
+
+  it("samples the whole day, every real session, no thinking or injected text", async () => {
+    const rows = [];
+    let n = 0;
+    // one long session 08:00-19:40: 4200 chunks (more than the old 4000-row
+    // limit), ~250 KB of real text
+    for (let i = 0; i < 4200; i++) {
+      const t = at(8) + i * 10_000;
+      rows.push(msg("aaaa1111-long", t, i % 2 ? "assistant" : "user", `long ${i} `.padEnd(60, "x"), n++));
+      if (i % 20 === 0) rows.push(msg("aaaa1111-long", t + 1, "thinking", "THINKING-SENTINEL", n++));
+      if (i % 80 === 0) {
+        rows.push(msg("aaaa1111-long", t + 2, "user", "<system-reminder>REMINDER-SENTINEL</system-reminder>", n++));
+        rows.push(msg("aaaa1111-long", t + 3, "user", "continue", n++));
+      }
+    }
+    // four short sessions spread over the day
+    for (const [k, h] of [[1, 9], [2, 12], [3, 15], [4, 18]]) {
+      for (let i = 0; i < 3; i++) rows.push(msg(`bbbb000${k}-short`, at(h, i), "user", `short ${k}.${i}`, n++));
+    }
+    await (await store.table(TABLES.messages)).add(rows);
+
+    const m = await gatherDayMaterial(store, BUSY);
+    const prompt = buildDistillPrompt(m);
+    expect(prompt).not.toContain("THINKING-SENTINEL");
+    expect(prompt).not.toContain("REMINDER-SENTINEL");
+    expect(prompt.split("] continue").length - 1).toBeLessThanOrEqual(1);
+    for (const id of ["aaaa1111", "bbbb0001", "bbbb0002", "bbbb0003", "bbbb0004"]) {
+      expect(prompt).toContain(` ${id} `);
+    }
+    expect(m.narrative.reduce((c, x) => c + x.content.length, 0)).toBeLessThanOrEqual(60_000);
+    expect(m.narrative.some((x) => x.ts < at(9))).toBe(true);
+    expect(m.narrative.some((x) => x.ts > at(19))).toBe(true);
   });
 });
