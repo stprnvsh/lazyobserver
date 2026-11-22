@@ -42,6 +42,11 @@ export {
 } from "./projection.js";
 export { buildSessionStartBrief } from "./brief.js";
 export {
+  cleanNarrative,
+  stripInjected,
+  type NarrativeItem,
+} from "./narrative.js";
+export {
   DAY_DOC_MAX_AGE_DAYS,
   daysBetween,
   isRecentDayDoc,
