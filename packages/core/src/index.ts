@@ -20,6 +20,7 @@ export {
   type Profile,
   type Workspace,
 } from "./config.js";
+export { resolveMainRepo } from "./attribution.js";
 export {
   Embedder,
   EMBEDDING_MODEL,
