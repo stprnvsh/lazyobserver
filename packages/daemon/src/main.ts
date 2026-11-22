@@ -10,8 +10,9 @@
  *  - writer flush    every 2s   (commits once the oldest queued row is 30s
  *                                old or a full batch is queued)
  *  - heartbeat       every 5s   (state file `lzo status` reads)
- *  - log housekeeping every 1min (repeat-count lines; rotate daemon.log at
- *                                10 MB keeping 3 old files)
+ *  - housekeeping    every 1min (repeat-count lines; rotate daemon.log at
+ *                                10 MB keeping 3 old files; delete spool
+ *                                temp files abandoned for over 1h)
  *  - maintenance     every 10min (creates missing FTS indexes; the first
  *                                tick at/after 03:00 local compacts the
  *                                tables written since their last compaction
@@ -36,7 +37,7 @@ import { Writer } from "./ingest/writer.js";
 import { DaemonLog, installDaemonLog, rotateLog } from "./log.js";
 import { Maintenance } from "./maintenance.js";
 import { startOtlpServer } from "./otlp.js";
-import { processSpoolOnce } from "./spool.js";
+import { cleanStaleSpoolTmp, processSpoolOnce } from "./spool.js";
 import { TranscriptTailer } from "./transcript/tailer.js";
 
 const pidFile = (): string => path.join(paths.home(), "daemon.pid");
@@ -178,6 +179,7 @@ export async function runDaemon(): Promise<void> {
   every(60_000, async () => {
     log.flushRepeats();
     await rotateLog(path.join(paths.logs(), "daemon.log"));
+    await cleanStaleSpoolTmp();
   });
   every(600_000, async () => {
     const { created, optimized } = await maintenance.tick();

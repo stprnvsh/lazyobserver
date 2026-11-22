@@ -8,7 +8,7 @@
  * filename-derived deterministic ids. Until then they are "in flight" and
  * not queued again.
  */
-import { readdir, readFile, unlink } from "node:fs/promises";
+import { readdir, readFile, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -262,4 +262,34 @@ export async function processSpoolOnce(
     waiting.delete(file);
   }
   return ingested + memIngested;
+}
+
+/**
+ * Delete temp files abandoned in the spool: a hook killed mid-write leaves
+ * `.tmp.XXXXXXXXXX`, queueMemWrite writes `.<name>.tmp`. Younger ones may
+ * still be renamed into place, so only files older than `maxAgeMs` go.
+ */
+export async function cleanStaleSpoolTmp(
+  dir: string = paths.spool(),
+  maxAgeMs: number = 60 * 60 * 1000,
+): Promise<number> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of names) {
+    if (!name.startsWith(".tmp.") && !(name.startsWith(".") && name.endsWith(".tmp"))) continue;
+    const file = path.join(dir, name);
+    try {
+      if (Date.now() - (await stat(file)).mtimeMs < maxAgeMs) continue;
+      await unlink(file);
+      removed++;
+    } catch {
+      /* renamed or removed meanwhile */
+    }
+  }
+  return removed;
 }
