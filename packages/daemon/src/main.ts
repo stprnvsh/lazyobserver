@@ -169,7 +169,7 @@ export async function runDaemon(): Promise<void> {
     otlp.close();
     try {
       await writer.flush();
-      await tailer.saveState();
+      await tailer.checkpoint(); // persist offsets whose rows just committed
       await beat();
       await unlink(pidFile());
     } catch (err) {

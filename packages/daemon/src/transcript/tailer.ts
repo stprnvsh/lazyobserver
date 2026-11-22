@@ -4,7 +4,10 @@
  * session rollups.
  *
  * Efficiency contract (real transcripts reach 163+ MB):
- *  - per-file byte offsets, persisted across restarts
+ *  - per-file byte offsets, persisted across restarts — at-least-once: a
+ *    window's end offset is persisted only once the writer reports its rows
+ *    durable, so a failed flush or a crash re-reads the lines (deterministic
+ *    row ids make that harmless)
  *  - only the appended slice is ever read, in bounded windows split on
  *    newlines (one huge slice once threw ERR_STRING_TOO_LONG every sweep);
  *    partial trailing lines wait for the next sweep
@@ -51,7 +54,12 @@ export interface TailerOptions {
 }
 
 export class TranscriptTailer {
+  /** persisted: offsets whose rows are durable */
   private state: TailState = { initializedAt: null, offsets: {} };
+  /** in memory: how far each file has been read (>= its durable offset) */
+  private readAt: Record<string, number> = {};
+  /** window end offsets waiting for their rows to be durable */
+  private unconfirmed = new Map<string, { offset: number; mark: number }[]>();
   private stateFile = path.join(paths.home(), "transcript-state.json");
   private readonly windowBytes: number;
   private readonly maxLineBytes: number;
@@ -82,6 +90,19 @@ export class TranscriptTailer {
     } catch {
       this.state = { initializedAt: null, offsets: {} };
     }
+    this.readAt = { ...this.state.offsets };
+    this.unconfirmed.clear();
+  }
+
+  /** Persist offsets whose rows are now durable (also called at shutdown). */
+  async checkpoint(): Promise<void> {
+    for (const [file, windows] of this.unconfirmed) {
+      while (windows.length > 0 && this.writer.isDurable(windows[0].mark)) {
+        this.state.offsets[file] = windows.shift()!.offset;
+      }
+      if (windows.length === 0) this.unconfirmed.delete(file);
+    }
+    await this.saveState();
   }
 
   async saveState(): Promise<void> {
@@ -125,7 +146,7 @@ export class TranscriptTailer {
     }
 
     if (firstScan) this.state.initializedAt = Date.now();
-    await this.saveState();
+    await this.checkpoint();
     return processed;
   }
 
@@ -142,10 +163,10 @@ export class TranscriptTailer {
     }
     if (this.state.offsets[file] === undefined) {
       // Pre-existing files (first scan ever) start at EOF: no backfill.
-      this.state.offsets[file] = firstScan ? size : 0;
+      this.state.offsets[file] = this.readAt[file] = firstScan ? size : 0;
       if (firstScan) return 0;
     }
-    let offset = this.state.offsets[file];
+    let offset = this.readAt[file] ?? this.state.offsets[file];
     let count = 0;
     const fh = await open(file, "r");
     try {
@@ -153,8 +174,10 @@ export class TranscriptTailer {
         const { text, next } = await this.readLines(fh, offset, size);
         if (next === offset) break; // partial trailing line: next sweep
         if (text) count += this.ingestLines(text, profile);
-        offset = next;
-        this.state.offsets[file] = offset;
+        offset = this.readAt[file] = next;
+        const windows = this.unconfirmed.get(file) ?? [];
+        windows.push({ offset, mark: this.writer.mark() });
+        this.unconfirmed.set(file, windows);
       }
     } finally {
       await fh.close();

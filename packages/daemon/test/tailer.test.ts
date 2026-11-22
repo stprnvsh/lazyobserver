@@ -6,7 +6,9 @@
  *  - Partial trailing lines are left for the next sweep (no corrupt parses).
  *  - Messages land chunked+embedded with deterministic ids; session rollups
  *    carry repo/branch/surface/model/tokens and workspace resolution.
- *  - Offsets persist across tailer restarts (no re-ingest).
+ *  - Offsets persist across tailer restarts (no re-ingest) once their rows
+ *    are committed and checkpointed (the daemon checkpoints every sweep and
+ *    at shutdown; tailer-at-least-once.test covers the uncommitted case).
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
@@ -87,6 +89,7 @@ describe("TranscriptTailer", () => {
     await appendFile(file, line("assistant", "a-1", "Setting org context from payload."));
     expect(await tailer.sweep()).toBe(2);
     await writer.flush();
+    await tailer.checkpoint();
 
     const msgs = await (await store.table(TABLES.messages))
       .query()
@@ -126,6 +129,7 @@ describe("TranscriptTailer", () => {
     await appendFile(file, full.slice(cut));
     expect(await tailer.sweep()).toBe(1);
     await writer.flush();
+    await tailer.checkpoint();
     const rows = await (await store.table(TABLES.messages))
       .query()
       .where("id = 'u-2#0#0'")
