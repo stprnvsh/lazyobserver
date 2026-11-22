@@ -26,6 +26,7 @@ import {
 } from "@lazyobserver/core";
 
 import { OTLP_PORT } from "./capture/install.js";
+import { MAX_EMBED_TOKENS, modelTokenCounter, truncateToTokens } from "./ingest/embed.js";
 import { Writer } from "./ingest/writer.js";
 import { startOtlpServer } from "./otlp.js";
 import { processSpoolOnce } from "./spool.js";
@@ -89,7 +90,15 @@ export async function runDaemon(): Promise<void> {
   await store.ensureTables();
   const embedder = new Embedder();
   await embedder.embed(["daemon warmup"]); // load the model before ingest
-  const writer = new Writer(store, (texts) => embedder.embed(texts));
+  // cut inputs to the model's 256-token window (its tokenizer config says 512)
+  const limit = await modelTokenCounter().then(
+    (count) => (t: string) => truncateToTokens(t, MAX_EMBED_TOKENS, count),
+    (err) => {
+      console.error("[daemon] tokenizer unavailable, embedding untruncated:", err);
+      return (t: string) => t;
+    },
+  );
+  const writer = new Writer(store, (texts) => embedder.embed(texts.map(limit)));
 
   let cfg: Config = await loadConfig();
   const roots = cfg.profiles.map((p) => ({

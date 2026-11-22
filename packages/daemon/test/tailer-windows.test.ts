@@ -111,7 +111,7 @@ describe("tailer windows", () => {
 
     expect(await tailer.sweep()).toBe(3_000);
     expect(Math.max(...reads)).toBeLessThanOrEqual(64 * 1024);
-    await writer.flush();
+    while (writer.pending > 0) await writer.flush(); // 2,000 rows per flush
     expect(new Set(fake.rows("messages").map((r) => r.id)).size).toBe(3_000);
   });
 

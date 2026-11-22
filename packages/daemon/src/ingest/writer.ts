@@ -75,6 +75,10 @@ export interface WriterOptions {
   backoffMs?: number;
   /** failed commits before the rows are parked to disk */
   maxAttempts?: number;
+  /** rows committed per table per flush; the rest wait for the next one */
+  maxRowsPerFlush?: number;
+  /** texts per embed call (tokenizer tensors grow with the batch) */
+  embedBatch?: number;
 }
 
 type Row = Record<string, unknown>;
@@ -109,6 +113,8 @@ export class Writer {
   private readonly now: () => number;
   private readonly backoffMs: number;
   private readonly maxAttempts: number;
+  private readonly maxRows: number;
+  private readonly embedBatch: number;
 
   constructor(
     private readonly store: Store,
@@ -119,6 +125,8 @@ export class Writer {
     this.now = opts.now ?? Date.now;
     this.backoffMs = opts.backoffMs ?? 2_000;
     this.maxAttempts = opts.maxAttempts ?? 5;
+    this.maxRows = opts.maxRowsPerFlush ?? 2_000;
+    this.embedBatch = opts.embedBatch ?? 32;
   }
 
   /** sequence number of the last row queued so far */
@@ -199,17 +207,20 @@ export class Writer {
   private async commitPending(): Promise<void> {
     if (this.pending === 0) return;
 
-    const events = this.eventQueue.map((p) => p.row);
+    const events = this.eventQueue.slice(0, this.maxRows).map((p) => p.row);
     if (await this.commit(TABLES.events, events)) {
       this.eventQueue.splice(0, events.length);
       this.counters.events += events.length;
     }
 
-    const messages = this.messageQueue.map((p) => p.row);
+    const messages = this.messageQueue.slice(0, this.maxRows).map((p) => p.row);
     const withVectors = async (rows: MessageRow[]): Promise<MessageRow[]> => {
       const missing = rows.filter((r) => r.vector.length === 0); // kept across retries
-      const vectors = await this.embed(missing.map((r) => r.content));
-      missing.forEach((r, i) => (r.vector = vectors[i]));
+      for (let i = 0; i < missing.length; i += this.embedBatch) {
+        const batch = missing.slice(i, i + this.embedBatch);
+        const vectors = await this.embed(batch.map((r) => r.content));
+        batch.forEach((r, j) => (r.vector = vectors[j]));
+      }
       return rows;
     };
     if (await this.commit(TABLES.messages, messages, withVectors)) {
