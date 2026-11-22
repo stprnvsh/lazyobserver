@@ -13,6 +13,7 @@ import {
   smartSearch,
   Store,
   TABLES,
+  taskSyncStatus,
 } from "@lazyobserver/core";
 import { queueMemWrite } from "@lazyobserver/daemon/memwrite";
 
@@ -206,6 +207,9 @@ export async function tasksToday(
   args: { assignee?: string } = {},
 ): Promise<string> {
   const tbl = await ctx.store.table(TABLES.tasks);
+  const sync = taskSyncStatus(
+    await tbl.query().select(["synced_at"]).toArray(),
+  );
   let rows = (await tbl
     .query()
     .where("status != 'done'")
@@ -218,7 +222,7 @@ export async function tasksToday(
     );
   }
   if (rows.length === 0)
-    return "No open tasks in the store (run `lzo tasks sync` to pull).";
+    return `No open tasks in the store (run \`lzo tasks sync\` to pull).\n${sync.line}`;
   const lines = rows.map((r) => {
     let due = "";
     try {
@@ -228,7 +232,7 @@ export async function tasksToday(
     }
     return `- [${r.status}] ${r.source_id}: ${r.title}${r.sprint ? ` (sprint: ${r.sprint})` : ""}${due ? ` (due: ${due})` : ""}${r.branch ? ` — branch ${r.branch}` : ""}`;
   });
-  return `${rows.length} open task(s):\n${lines.join("\n")}`;
+  return `${sync.line}\n${rows.length} open task(s):\n${lines.join("\n")}`;
 }
 
 export interface TaskUpdateArgs {

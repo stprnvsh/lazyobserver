@@ -8,6 +8,8 @@
  *  - Sync writes ONLY spool upserts and PRESERVES local fields
  *    (repo/branch/pr_url survive a re-pull).
  *  - Task ids: `${source}:${source_id}` — deterministic upserts.
+ *  - Local updates (start/link/done) keep the row's last sync time, so the
+ *    staleness warning is not silenced by touching one task.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, readdir, readFile } from "node:fs/promises";
@@ -23,7 +25,11 @@ import {
   mapClickUpStatus,
   mapGitHubStatus,
 } from "../src/lib/tasks/model.js";
-import { syncTasks } from "../src/lib/tasks/sync.js";
+import {
+  rowToStoredTask,
+  syncTasks,
+  updateLocalTask,
+} from "../src/lib/tasks/sync.js";
 
 let tmp: string;
 let store: Store;
@@ -354,5 +360,30 @@ describe("sync engine", () => {
     expect(write.row.id).toBe("github:o/r#7");
     expect(write.row.branch).toBe("feat/web");
     expect(write.row.repo).toBe("/Users/x/lazyobserver");
+  });
+});
+
+describe("local task updates", () => {
+  it("keep the last sync time (a local start is not a sync)", async () => {
+    const task = rowToStoredTask({
+      id: "clickup:local1",
+      source: "clickup",
+      source_id: "local1",
+      title: "t",
+      description: "{}",
+      status: "todo",
+      synced_at: 1234,
+    });
+    await updateLocalTask(task, { status: "in_progress" });
+    const writes = await Promise.all(
+      (await readdir(path.join(tmp, "spool")))
+        .filter((f) => f.startsWith("mem-"))
+        .map(async (f) =>
+          JSON.parse(await readFile(path.join(tmp, "spool", f), "utf8")),
+        ),
+    );
+    const w = writes.find((x) => x.row.id === "clickup:local1");
+    expect(w.row.status).toBe("in_progress");
+    expect(w.row.synced_at).toBe(1234);
   });
 });

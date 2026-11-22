@@ -261,6 +261,37 @@ describe("task tools", () => {
     expect(out).not.toContain("finished thing"); // done excluded
   });
 
+  it("tasks_today names the last sync and warns when older than 24 h", async () => {
+    const { tasksToday } = await import("../src/handlers.js");
+    const stale = await tasksToday(ctx); // rows above were synced at epoch 1
+    expect(stale).toMatch(/last synced \d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+    expect(stale).toMatch(/stale/i);
+    expect(stale).toContain("lzo tasks sync");
+
+    await (await store.table(TABLES.tasks)).add([
+      {
+        id: "clickup:fresh1",
+        source: "clickup",
+        source_id: "fresh1",
+        title: "just synced",
+        description: "{}",
+        status: "todo",
+        sprint: "",
+        url: "u",
+        repo: "",
+        branch: "",
+        pr_url: "",
+        assignee: "me",
+        updated_at: 1,
+        synced_at: Date.now() - 60_000,
+        vector: vecFor("webhook"),
+      },
+    ]);
+    const fresh = await tasksToday(ctx);
+    expect(fresh).toContain("last synced");
+    expect(fresh).not.toMatch(/stale/i);
+  });
+
   it("task_update queues a local spool transition + journal comment", async () => {
     const { taskUpdate } = await import("../src/handlers.js");
     const out = await taskUpdate(ctx, {

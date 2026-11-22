@@ -5,6 +5,7 @@
  *  - `lzo profile add` / `workspace add` persist and print correctly.
  *  - `lzo doctor --no-model` exits 0 on a healthy install.
  *  - `lzo status` reports row counts for every table.
+ *  - `lzo tasks` names the last sync and warns when it is older than 24 h.
  */
 import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -13,6 +14,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { Store, TABLES } from "@lazyobserver/core";
 
 const run = promisify(execFile);
 
@@ -99,5 +102,32 @@ describe("lzo end-to-end", () => {
     ))!;
     expect(err).not.toBeNull();
     expect(`${err.stdout}${err.stderr}`).toMatch(/pinned/i);
+  });
+
+  it("tasks warns that a months-old task list is stale", { timeout: 60_000 }, async () => {
+    const store = await Store.open(path.join(tmp, "db"));
+    await (await store.table(TABLES.tasks)).add([
+      {
+        id: "clickup:old1",
+        source: "clickup",
+        source_id: "old1",
+        title: "an old task",
+        description: "{}",
+        status: "todo",
+        sprint: "",
+        url: "u",
+        repo: "",
+        branch: "",
+        pr_url: "",
+        assignee: "me",
+        updated_at: 1,
+        synced_at: Date.parse("2026-07-10T09:00:00"),
+        vector: new Array(384).fill(0),
+      },
+    ]);
+    const { stdout } = await lzo(["tasks"]);
+    expect(stdout).toContain("an old task");
+    expect(stdout).toContain("last synced 2026-07-10");
+    expect(stdout).toMatch(/stale/i);
   });
 });

@@ -45,6 +45,9 @@ export {
   DAY_DOC_MAX_AGE_DAYS,
   daysBetween,
   isRecentDayDoc,
+  TASK_SYNC_STALE_HOURS,
+  taskSyncStatus,
+  type TaskSyncStatus,
 } from "./freshness.js";
 export { getSecret, setSecret } from "./secrets.js";
 export { redactSecrets, redactRecord, type RedactionResult } from "./redact.js";
