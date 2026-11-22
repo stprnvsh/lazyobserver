@@ -42,6 +42,11 @@ export class Store {
     return new Store(db, dir);
   }
 
+  /** Release the connection; the daemon calls this after draining its writes. */
+  close(): void {
+    this.db.close();
+  }
+
   async tableNames(): Promise<string[]> {
     return this.db.tableNames();
   }

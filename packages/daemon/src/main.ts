@@ -19,6 +19,7 @@
  *                                and prunes versions older than 1h)
  */
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import process from "node:process";
 
@@ -121,9 +122,15 @@ export async function runDaemon(): Promise<void> {
   await tailer.loadState();
 
   let otlpEvents = 0;
-  const otlp = await startOtlpServer(writer, OTLP_PORT, (n) => {
-    otlpEvents += n;
-  });
+  // LAZYOBSERVER_OTLP_PORT=0 binds an ephemeral port (tests run beside a live daemon)
+  const otlp = await startOtlpServer(
+    writer,
+    Number(process.env.LAZYOBSERVER_OTLP_PORT ?? OTLP_PORT),
+    (n) => {
+      otlpEvents += n;
+    },
+  );
+  const otlpPort = (otlp.address() as AddressInfo).port;
 
   let spoolSweeps = 0;
   let stopping = false;
@@ -133,7 +140,7 @@ export async function runDaemon(): Promise<void> {
       pid: process.pid,
       startedAt,
       lastBeat: Date.now(),
-      otlpPort: OTLP_PORT,
+      otlpPort,
       counters: {
         ...writer.counters,
         spoolSweeps,
@@ -147,21 +154,26 @@ export async function runDaemon(): Promise<void> {
 
   const startedAt = Date.now();
   console.log(
-    `[daemon] pid=${process.pid} home=${paths.home()} otlp=127.0.0.1:${OTLP_PORT} roots=${roots
+    `[daemon] pid=${process.pid} home=${paths.home()} otlp=127.0.0.1:${otlpPort} roots=${roots
       .map((r) => r.dir)
       .join(", ")}`,
   );
 
   const timers: NodeJS.Timeout[] = [];
+  const running = new Set<Promise<void>>();
   const every = (ms: number, fn: () => Promise<void>): void => {
     let busy = false;
     timers.push(
       setInterval(() => {
         if (busy || stopping) return;
         busy = true;
-        fn()
+        const run = fn()
           .catch((err) => console.error("[daemon]", err))
-          .finally(() => (busy = false));
+          .finally(() => {
+            busy = false;
+            running.delete(run);
+          });
+        running.add(run);
       }, ms),
     );
   };
@@ -187,22 +199,35 @@ export async function runDaemon(): Promise<void> {
     if (optimized.length) console.log(`[daemon] compacted: ${optimized.join(", ")}`);
   });
 
+  /**
+   * Stop timers, let running sweeps finish, commit what is queued, release
+   * durable spool files and offsets, drain and close the write lane, close
+   * LanceDB, then let the event loop end. process.exit() here ran native
+   * static destructors while onnxruntime's threads were alive and aborted
+   * with "libc++abi ... mutex lock failed" on 12 of 13 SIGTERMs.
+   */
   const shutdown = async (signal: string): Promise<void> => {
     if (stopping) return;
     stopping = true;
-    console.log(`[daemon] ${signal} — flushing and exiting`);
+    console.log(`[daemon] ${signal} — draining writes and exiting`);
     for (const t of timers) clearInterval(t);
-    otlp.close();
+    await Promise.all(running);
+    await new Promise<void>((resolve) => otlp.close(() => resolve()));
     try {
-      await writer.flush();
+      await processSpoolOnce(writer); // queue late spool files, flush, delete durable ones
+      for (let i = 0; i < 10 && writer.pending > 0; i++) await writer.flush();
       await tailer.checkpoint(); // persist offsets whose rows just committed
+      await writer.lane.close();
+      store.close();
       await beat();
       await unlink(pidFile());
     } catch (err) {
       console.error("[daemon] shutdown error", err);
     }
     log.flushRepeats();
-    process.exit(0);
+    process.exitCode = 0;
+    // a natural exit; force it only if some handle keeps the loop alive
+    setTimeout(() => process.exit(0), 10_000).unref();
   };
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
   process.on("SIGINT", () => void shutdown("SIGINT"));
