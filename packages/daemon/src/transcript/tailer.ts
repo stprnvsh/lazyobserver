@@ -5,12 +5,23 @@
  *
  * Efficiency contract (real transcripts reach 163+ MB):
  *  - per-file byte offsets, persisted across restarts
- *  - only the appended slice is ever read; partial trailing lines wait
- *    for the next sweep
+ *  - only the appended slice is ever read, in bounded windows split on
+ *    newlines (one huge slice once threw ERR_STRING_TOO_LONG every sweep);
+ *    partial trailing lines wait for the next sweep
+ *  - one failing file never blocks the others; reading pauses while the
+ *    writer holds `highWater` unflushed rows
  *  - on the VERY FIRST scan, pre-existing files start at EOF (no historic
  *    backfill — that's an explicit M3 import, not a surprise CPU burn)
  */
-import { open, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import {
+  open,
+  readdir,
+  readFile,
+  rename,
+  stat,
+  writeFile,
+  type FileHandle,
+} from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -30,17 +41,40 @@ interface TailState {
   offsets: Record<string, number>;
 }
 
+export interface TailerOptions {
+  /** bytes read per window (lines never straddle a window) */
+  windowBytes?: number;
+  /** longer lines are skipped and counted instead of decoded */
+  maxLineBytes?: number;
+  /** stop reading while the writer holds this many unflushed rows */
+  highWater?: number;
+}
+
 export class TranscriptTailer {
   private state: TailState = { initializedAt: null, offsets: {} };
   private stateFile = path.join(paths.home(), "transcript-state.json");
-  readonly counters = { linesParsed: 0, messagesQueued: 0, filesTracked: 0 };
+  private readonly windowBytes: number;
+  private readonly maxLineBytes: number;
+  private readonly highWater: number;
+  readonly counters = {
+    linesParsed: 0,
+    messagesQueued: 0,
+    filesTracked: 0,
+    linesSkipped: 0,
+    fileErrors: 0,
+  };
 
   constructor(
     /** watch roots: absolute `<configDir>/projects` per profile */
     private readonly roots: { profile: string; dir: string }[],
     private readonly writer: Writer,
     private readonly getConfig: () => Config,
-  ) {}
+    opts: TailerOptions = {},
+  ) {
+    this.windowBytes = opts.windowBytes ?? 16 * 1024 * 1024;
+    this.maxLineBytes = opts.maxLineBytes ?? 64 * 1024 * 1024;
+    this.highWater = opts.highWater ?? 5_000;
+  }
 
   async loadState(): Promise<void> {
     try {
@@ -79,23 +113,14 @@ export class TranscriptTailer {
       const files = await this.listTranscripts(root.dir);
       this.counters.filesTracked = files.length;
       for (const file of files) {
-        const known = this.state.offsets[file];
-        let size: number;
+        // the first scan only records EOF offsets, so it never pauses
+        if (!firstScan && this.writer.pending >= this.highWater) break;
         try {
-          size = (await stat(file)).size;
-        } catch {
-          continue; // deleted between listing and stat
+          processed += await this.sweepFile(file, root.profile, firstScan);
+        } catch (err) {
+          this.counters.fileErrors++;
+          console.error(`[tailer] ${file}:`, err);
         }
-
-        if (known === undefined) {
-          // Pre-existing files (first scan ever) start at EOF: no backfill.
-          this.state.offsets[file] = firstScan ? size : 0;
-          if (firstScan) continue;
-        }
-        const offset = this.state.offsets[file];
-        if (size <= offset) continue;
-
-        processed += await this.ingestSlice(file, offset, size, root.profile);
       }
     }
 
@@ -104,30 +129,83 @@ export class TranscriptTailer {
     return processed;
   }
 
-  private async ingestSlice(
+  private async sweepFile(
     file: string,
-    offset: number,
-    size: number,
     profile: string,
+    firstScan: boolean,
   ): Promise<number> {
-    const fh = await open(file, "r");
-    let text: string;
+    let size: number;
     try {
-      const { buffer, bytesRead } = await fh.read({
-        buffer: Buffer.alloc(size - offset),
-        position: offset,
-      });
-      text = buffer.subarray(0, bytesRead).toString("utf8");
+      size = (await stat(file)).size;
+    } catch {
+      return 0; // deleted between listing and stat
+    }
+    if (this.state.offsets[file] === undefined) {
+      // Pre-existing files (first scan ever) start at EOF: no backfill.
+      this.state.offsets[file] = firstScan ? size : 0;
+      if (firstScan) return 0;
+    }
+    let offset = this.state.offsets[file];
+    let count = 0;
+    const fh = await open(file, "r");
+    try {
+      while (offset < size && this.writer.pending < this.highWater) {
+        const { text, next } = await this.readLines(fh, offset, size);
+        if (next === offset) break; // partial trailing line: next sweep
+        if (text) count += this.ingestLines(text, profile);
+        offset = next;
+        this.state.offsets[file] = offset;
+      }
     } finally {
       await fh.close();
     }
+    return count;
+  }
 
-    // only complete lines; the partial tail is re-read next sweep
-    const lastNl = text.lastIndexOf("\n");
-    if (lastNl < 0) return 0;
-    const complete = text.slice(0, lastNl);
-    this.state.offsets[file] = offset + Buffer.byteLength(complete, "utf8") + 1;
+  /**
+   * Complete lines from `offset`: one window cut at its last newline, or a
+   * single line longer than the window. `next === offset` means only a
+   * partial line is available yet.
+   */
+  private async readLines(
+    fh: FileHandle,
+    offset: number,
+    size: number,
+  ): Promise<{ text: string; next: number }> {
+    const len = Math.min(this.windowBytes, size - offset);
+    const buf = Buffer.allocUnsafe(len);
+    const { bytesRead } = await fh.read(buf, 0, len, offset);
+    const nl = buf.subarray(0, bytesRead).lastIndexOf(0x0a);
+    if (nl >= 0) return { text: buf.toString("utf8", 0, nl), next: offset + nl + 1 };
+    if (offset + bytesRead >= size) return { text: "", next: offset };
 
+    const end = await this.findNewline(fh, offset + bytesRead, size);
+    if (end < 0) return { text: "", next: offset };
+    if (end - offset > this.maxLineBytes) {
+      this.counters.linesSkipped++;
+      console.error(`[tailer] skipped a ${end - offset}-byte line (over ${this.maxLineBytes})`);
+      return { text: "", next: end + 1 };
+    }
+    const line = Buffer.allocUnsafe(end - offset);
+    await fh.read(line, 0, line.length, offset);
+    return { text: line.toString("utf8"), next: end + 1 };
+  }
+
+  /** byte position of the next newline at or after `from`, or -1 */
+  private async findNewline(fh: FileHandle, from: number, size: number): Promise<number> {
+    const buf = Buffer.allocUnsafe(Math.min(this.windowBytes, 1024 * 1024));
+    for (let pos = from; pos < size; ) {
+      const { bytesRead } = await fh.read(buf, 0, Math.min(buf.length, size - pos), pos);
+      if (bytesRead === 0) break;
+      const i = buf.subarray(0, bytesRead).indexOf(0x0a);
+      if (i >= 0) return pos + i;
+      pos += bytesRead;
+    }
+    return -1;
+  }
+
+  /** Parse complete lines and queue their rows; returns lines processed. */
+  private ingestLines(complete: string, profile: string): number {
     const cfg = this.getConfig();
     let count = 0;
     for (const line of complete.split("\n")) {
