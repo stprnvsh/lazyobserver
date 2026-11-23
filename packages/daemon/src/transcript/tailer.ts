@@ -30,11 +30,10 @@ import {
 import path from "node:path";
 
 import {
+  attributePath,
   chunkText,
-  normalizeRepoPath,
   paths,
   redactSecrets,
-  workspacesForRepo,
   type Config,
 } from "@lazyobserver/core";
 
@@ -279,19 +278,18 @@ export class TranscriptTailer {
       if (!line.trim()) continue;
       this.counters.linesParsed++;
       const { messages, meta } = parseTranscriptLine(line);
+      // worktrees and subdirectories count as their main repo
+      const { repo, workspace } = meta?.cwd
+        ? attributePath(cfg, meta.cwd)
+        : { repo: "", workspace: "" };
 
       if (meta) {
-        const repo = meta.cwd ? normalizeRepoPath(meta.cwd) : "";
         this.writer.touchSession({
           id: meta.sessionId,
           started_at: meta.ts,
           ended_at: meta.ts,
           repo,
-          workspace: repo
-            ? workspacesForRepo(cfg, repo)
-                .map((w) => w.name)
-                .join(",")
-            : "",
+          workspace,
           branch: meta.gitBranch ?? "",
           profile,
           surface: meta.surface ?? "",
@@ -303,7 +301,6 @@ export class TranscriptTailer {
 
       const redactionOn = cfg.settings.redaction.enabled;
       for (const m of messages) {
-        const repo = meta?.cwd ? normalizeRepoPath(meta.cwd) : "";
         // queued mid-turn prompts fire no hook — synthesize their prompt event
         // so the timeline and user-prompt counts stay complete
         if (m.queuedPrompt && m.blockIx === 0) {
@@ -316,11 +313,7 @@ export class TranscriptTailer {
             actor: "user",
             kind: "prompt",
             repo,
-            workspace: repo
-              ? workspacesForRepo(cfg, repo)
-                  .map((w) => w.name)
-                  .join(",")
-              : "",
+            workspace,
             branch: meta?.gitBranch ?? "",
             task_id: "",
             payload: JSON.stringify({ prompt: text.slice(0, 6000), queued: true }),
