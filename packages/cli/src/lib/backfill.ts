@@ -13,12 +13,7 @@ import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import readline from "node:readline";
 
-import {
-  chunkText,
-  loadConfig,
-  normalizeRepoPath,
-  workspacesForRepo,
-} from "@lazyobserver/core";
+import { attributePath, chunkText, loadConfig } from "@lazyobserver/core";
 import { parseTranscriptLine } from "@lazyobserver/daemon";
 import { queueMemWrite } from "@lazyobserver/daemon/memwrite";
 
@@ -77,12 +72,10 @@ export async function backfillPrompts(days: number): Promise<BackfillResult> {
         if (queued[0].ts < cutoff) continue;
         result.promptsRecovered++;
 
-        const repo = meta.cwd ? normalizeRepoPath(meta.cwd) : "";
-        const workspace = repo
-          ? workspacesForRepo(cfg, repo)
-              .map((w) => w.name)
-              .join(",")
-          : "";
+        // the tailer's attribution too: worktrees and subdirectories count as their main repo
+        const { repo, workspace } = meta.cwd
+          ? attributePath(cfg, meta.cwd)
+          : { repo: "", workspace: "" };
 
         // same ids as the live tailer -> idempotent with past/future ingest
         await queueMemWrite({
