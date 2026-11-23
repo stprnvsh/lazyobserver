@@ -1,10 +1,9 @@
 /**
- * Secret scrubbing — the optional redaction pass (OFF by default; everything
- * is local-first, so this is for users who want defence-in-depth or plan to
- * share exports).
+ * Secret scrubbing — the redaction pass (ON by default for new configs;
+ * `lzo redaction off` stores captures verbatim).
  *
  * When enabled it runs at CAPTURE time (event payloads, transcript messages,
- * memory writes) and at EXPORT time (reports, day docs). Deliberately
+ * memory writes); exports (reports, day docs) are scrubbed too. Deliberately
  * aggressive: a false positive costs a hint of context, a false negative
  * leaks a credential.
  */
@@ -40,6 +39,12 @@ const PATTERNS: [RegExp, string][] = [
   [/\b(bearer)\s+[A-Za-z0-9._~+/=-]{15,}/gi, "$1 [REDACTED]"],
   // credentials embedded in URLs — ANY scheme (postgres://, redis://, ...)
   [/(\b[a-z][a-z0-9+.-]*:\/\/)([^\s/:@]+):([^\s/@]+)@/gi, "$1$2:[REDACTED]@"],
+  // email addresses — not git@ remotes, not icon@2x.png / pkg@1.2.3 (the
+  // domain must start with a letter and end in a 2+ letter TLD)
+  [
+    /(?<![\w.%+-])(?!git@)[A-Za-z0-9._%+-]+@[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g,
+    "[REDACTED:email]",
+  ],
   // generic key/value assignments, including prefixed env-style names
   // (PGPASSWORD=..., DB_SECRET: "...", MY_API_KEY=...)
   [

@@ -12,13 +12,23 @@
  *    writer), then project MEMORY.md blocks per repo.
  */
 import { spawn } from "node:child_process";
-import { readdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 
 import {
+  cleanNarrative,
+  distillWorkDir,
+  isSelfCaptureSession,
   localDate,
   paths,
+  redactSecrets,
+  sampleNarrative,
+  SKIP_CAPTURE_ENV,
   Store,
   TABLES,
+  type NarrativeItem,
 } from "@lazyobserver/core";
 import { queueMemWrite } from "@lazyobserver/daemon/memwrite";
 
@@ -43,8 +53,17 @@ export interface DayMaterial {
   filesEdited: string[];
   commands: string[];
   notes: { title: string; body: string }[];
-  narrative: { role: string; content: string }[]; // capped conversation text
+  narrative: NarrativeItem[]; // whole-day sample of the conversation
 }
+
+/** Characters of conversation handed to the distiller. */
+const NARRATIVE_BUDGET = 60_000;
+/** Per-chunk cap, so one pasted log cannot eat the budget. */
+const CHUNK_CAP = 700;
+
+/** Rows from lazyobserver's own runs (the distiller) are not day material. */
+const notOwn = (r: Record<string, unknown>): boolean =>
+  !isSelfCaptureSession({ cwd: String(r.repo ?? "") || undefined });
 
 function dayRangeMs(date: string): { from: number; to: number } {
   return {
@@ -65,7 +84,7 @@ export async function gatherDayMaterial(
       .where(`ended_at >= ${from} AND started_at <= ${to}`)
       .limit(500)
       .toArray()) as Record<string, unknown>[]
-  ).map((s) => ({
+  ).filter(notOwn).map((s) => ({
     id: String(s.id),
     repo: String(s.repo ?? ""),
     workspace: String(s.workspace ?? ""),
@@ -80,11 +99,13 @@ export async function gatherDayMaterial(
     tokens_out: Number(s.tokens_out ?? 0),
   }));
 
-  const events = (await (await store.table(TABLES.events))
-    .query()
-    .where(`ts >= ${from} AND ts <= ${to}`)
-    .limit(20_000)
-    .toArray()) as Record<string, unknown>[];
+  const events = (
+    (await (await store.table(TABLES.events))
+      .query()
+      .where(`ts >= ${from} AND ts <= ${to}`)
+      .limit(20_000)
+      .toArray()) as Record<string, unknown>[]
+  ).filter(notOwn);
   const eventStats: Record<string, number> = {};
   const filesEdited = new Set<string>();
   const commands: string[] = [];
@@ -111,23 +132,24 @@ export async function gatherDayMaterial(
       .toArray()) as Record<string, unknown>[]
   ).map((n) => ({ title: String(n.title ?? ""), body: String(n.body ?? "") }));
 
-  const messages = (
-    (await (await store.table(TABLES.messages))
-      .query()
-      .where(`ts >= ${from} AND ts <= ${to}`)
-      .limit(4_000)
-      .toArray()) as Record<string, unknown>[]
-  ).sort((a, b) => Number(a.ts) - Number(b.ts));
-
-  // Cap the narrative: keep it representative, newest-complete, ~60KB.
-  const narrative: { role: string; content: string }[] = [];
-  let budget = 60_000;
-  for (const m of messages) {
-    const content = String(m.content ?? "").slice(0, 700);
-    if (budget - content.length < 0) break;
-    budget -= content.length;
-    narrative.push({ role: String(m.role), content });
-  }
+  // All of the day's chunks (no limit: a limit before sorting kept whatever
+  // LanceDB returned first), then cleaned and sampled evenly over the day.
+  const messages = (await (await store.table(TABLES.messages))
+    .query()
+    .where(`ts >= ${from} AND ts <= ${to} AND role != 'thinking'`)
+    .select(["session_id", "ts", "role", "content", "repo"])
+    .toArray()) as Record<string, unknown>[];
+  const narrative = sampleNarrative(
+    cleanNarrative(
+      messages.filter(notOwn).map((m) => ({
+        session_id: String(m.session_id ?? ""),
+        ts: Number(m.ts),
+        role: String(m.role),
+        content: String(m.content ?? ""),
+      })),
+    ).map((n) => ({ ...n, content: n.content.slice(0, CHUNK_CAP) })),
+    NARRATIVE_BUDGET,
+  );
 
   return {
     date,
@@ -164,8 +186,12 @@ export interface Distillation {
   }[];
 }
 
+/** Local HH:MM. */
+const clock = (ts: number): string => new Date(ts).toTimeString().slice(0, 5);
+
+/** The distiller prompt; always redacted (it is handed to `claude -p`). */
 export function buildDistillPrompt(material: DayMaterial): string {
-  return `You are the end-of-day memory distiller for a software engineer's work-observability tool.
+  return redactSecrets(`You are the end-of-day memory distiller for a software engineer's work-observability tool.
 Analyse the day's material below and return ONLY a JSON object (no markdown fence, no prose) with this exact shape:
 {
   "day_doc": {"title": "...", "body": "markdown: what was worked on, what was discussed, the thought process, what the USER contributed vs what the AGENT did, open threads"},
@@ -180,16 +206,26 @@ event_counts: ${JSON.stringify(material.eventStats)}
 files_edited: ${JSON.stringify(material.filesEdited)}
 commands_sample: ${JSON.stringify(material.commands.slice(0, 30))}
 journal_notes: ${JSON.stringify(material.notes)}
-conversation:
-${material.narrative.map((n) => `[${n.role}] ${n.content}`).join("\n")}`;
+conversation (sampled across the day; [time session role]):
+${material.narrative
+  .map((n) => `[${clock(n.ts)} ${n.session_id.slice(0, 8)} ${n.role}] ${n.content}`)
+  .join("\n")}`).text;
 }
 
 export type DistillRunner = (prompt: string) => Promise<string>;
 
-/** Default runner: headless `claude -p` on the user's own account. */
+/**
+ * Default runner: headless `claude -p` on the user's own account. It runs
+ * with the skip marker (hooks write no events) and in the distill work dir
+ * (the tailer recognises its transcript), so eod never captures itself.
+ */
 export const claudeRunner: DistillRunner = (prompt) =>
   new Promise<string>((resolve, reject) => {
+    const cwd = distillWorkDir();
+    mkdirSync(cwd, { recursive: true });
     const child = spawn("claude", ["-p", "--output-format", "json"], {
+      cwd,
+      env: { ...process.env, [SKIP_CAPTURE_ENV]: "1" },
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 600_000,
     });
@@ -266,6 +302,24 @@ export function offlineDistillation(material: DayMaterial): Distillation {
 // apply
 // --------------------------------------------------------------------------
 
+/**
+ * Stable id for an eod record: (date, kind, normalized title). Re-running eod
+ * for a date then updates the same rows (the daemon upserts by id).
+ */
+export function eodRecordId(
+  prefix: "mem" | "dec",
+  date: string,
+  kind: string,
+  title: string,
+): string {
+  const normalized = String(title ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+  const hash = createHash("sha1")
+    .update(`${kind}\n${normalized}`)
+    .digest("hex")
+    .slice(0, 16);
+  return `${prefix}-eod-${date}-${hash}`;
+}
+
 export interface ApplyResult {
   dayDocId: string;
   memoryIds: string[];
@@ -295,7 +349,7 @@ export async function applyDistillation(
 
   const memoryIds: string[] = [];
   for (const m of d.memory_upserts) {
-    const id = `mem-${now}-${memoryIds.length}-${Math.random().toString(36).slice(2, 6)}`;
+    const id = eodRecordId("mem", date, m.kind || "feature", m.title);
     memoryIds.push(id);
     await queueMemWrite({
       table: TABLES.codebaseMemory,
@@ -317,7 +371,7 @@ export async function applyDistillation(
 
   const decisionIds: string[] = [];
   for (const dec of d.decisions) {
-    const id = `dec-${now}-${decisionIds.length}-${Math.random().toString(36).slice(2, 6)}`;
+    const id = eodRecordId("dec", date, "decision", dec.context);
     decisionIds.push(id);
     await queueMemWrite({
       table: TABLES.decisions,
@@ -338,6 +392,17 @@ export async function applyDistillation(
   }
 
   return { dayDocId, memoryIds, decisionIds };
+}
+
+/** Export the day doc as markdown, always redacted (exports leave the store). */
+export async function writeDayDocExport(
+  date: string,
+  doc: { title: string; body: string },
+): Promise<string> {
+  await mkdir(paths.exports(), { recursive: true });
+  const file = path.join(paths.exports(), `day-${date}.md`);
+  await writeFile(file, redactSecrets(`# ${doc.title}\n\n${doc.body}\n`).text, "utf8");
+  return file;
 }
 
 /** Wait for the daemon to drain queued mem writes (so projection sees them). */

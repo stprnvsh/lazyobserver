@@ -21,6 +21,14 @@ export {
   type Workspace,
 } from "./config.js";
 export {
+  attributePath,
+  discoverRepos,
+  githubOrgOf,
+  parseGitHubOrg,
+  resolveMainRepo,
+  workspacesForPath,
+} from "./attribution.js";
+export {
   Embedder,
   EMBEDDING_MODEL,
   EMBEDDING_DIMENSIONS,
@@ -41,5 +49,27 @@ export {
   type ProjectedMemory,
 } from "./projection.js";
 export { buildSessionStartBrief } from "./brief.js";
+export {
+  cleanNarrative,
+  NARRATIVE_MIN_SESSION_CHUNKS,
+  sampleNarrative,
+  stripInjected,
+  type NarrativeItem,
+} from "./narrative.js";
+export {
+  DAY_DOC_MAX_AGE_DAYS,
+  daysBetween,
+  isRecentDayDoc,
+  TASK_SYNC_STALE_HOURS,
+  taskSyncStatus,
+  type TaskSyncStatus,
+} from "./freshness.js";
+export {
+  captureSkipped,
+  distillWorkDir,
+  isSelfCaptureSession,
+  SKIP_CAPTURE_ENV,
+  withSkipGuard,
+} from "./selfcapture.js";
 export { getSecret, setSecret } from "./secrets.js";
 export { redactSecrets, redactRecord, type RedactionResult } from "./redact.js";

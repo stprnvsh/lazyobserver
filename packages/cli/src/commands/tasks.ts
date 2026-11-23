@@ -15,6 +15,7 @@ import {
   saveConfig,
   setSecret,
   Store,
+  taskSyncStatus,
 } from "@lazyobserver/core";
 import { Command } from "commander";
 
@@ -212,6 +213,8 @@ export function tasksCommand(): Command {
       }) => {
         const store = await Store.open();
         let tasks = await listTasks(store);
+        const sync = taskSyncStatus(tasks);
+        (sync.stale ? warn : info)(sync.line);
         if (!opts.all) tasks = tasks.filter((t) => t.status !== "done");
         if (opts.today) {
           const today = localDate();

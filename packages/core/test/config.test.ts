@@ -1,6 +1,7 @@
 /**
  * Requirements encoded here:
  *  - Config persists to $LAZYOBSERVER_HOME/config.json and round-trips.
+ *  - New configs scrub secrets at capture (redaction on by default).
  *  - Profiles are auth-only: name -> claude config dir; unique by name.
  *  - Workspaces: named folder sets; a repo may belong to MULTIPLE workspaces;
  *    each workspace can pin exactly one profile (company code never runs on a
@@ -43,12 +44,13 @@ describe("config persistence", () => {
     const cfg = await loadConfig();
     expect(cfg.profiles).toEqual([]);
     expect(cfg.workspaces).toEqual([]);
+    expect(cfg.settings.redaction.enabled).toBe(true); // on by default
 
-    cfg.settings.redaction.enabled = true;
+    cfg.settings.redaction.enabled = false; // an explicit choice is kept
     await saveConfig(cfg);
 
     const again = await loadConfig();
-    expect(again.settings.redaction.enabled).toBe(true);
+    expect(again.settings.redaction.enabled).toBe(false);
     expect(paths.configFile().startsWith(tmp)).toBe(true);
   });
 });

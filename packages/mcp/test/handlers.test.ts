@@ -6,8 +6,10 @@
  *  - memory_save / journal_note NEVER touch LanceDB directly — they queue
  *    spool files (single-writer invariant).
  *  - daily_brief renders a day's doc + notes.
+ *  - memory_save and memory_search scope a worktree path to its main repo.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -27,6 +29,21 @@ import {
 let tmp: string;
 let store: Store;
 let ctx: Ctx;
+
+const memRow = (id: string, title: string): Record<string, unknown> => ({
+  id,
+  repo: "",
+  scope: "repo",
+  kind: "gotcha",
+  title,
+  body: title,
+  status: "active",
+  supersedes: "",
+  created_at: 1,
+  updated_at: 1,
+  source_session: "s",
+  vector: vecFor("webhook"),
+});
 
 /** fake embedder: axis vectors keyed by known phrases */
 const AXES: Record<string, number> = {
@@ -188,6 +205,34 @@ describe("write tools use the spool (single-writer)", () => {
     expect(parsed.row.status).toBe("active");
   });
 
+  it("memory_save and memory_search resolve a worktree to its main repo", async () => {
+    const root = realpathSync(tmp);
+    const main = path.join(root, "repo");
+    const wt = path.join(root, "wt", "feature");
+    const git = (...args: string[]): void => {
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], {
+        stdio: "ignore",
+      });
+    };
+    git("init", "-q", main);
+    git("-C", main, "commit", "-q", "--allow-empty", "-m", "init");
+    git("-C", main, "worktree", "add", "-q", wt);
+
+    await memorySave(ctx, { kind: "gotcha", title: "from a worktree", body: "b", repo: wt });
+    const writes = await Promise.all(
+      (await readdir(path.join(tmp, "spool")))
+        .filter((f) => f.startsWith("mem-"))
+        .map(async (f) => JSON.parse(await readFile(path.join(tmp, "spool", f), "utf8"))),
+    );
+    expect(writes.find((w) => w.row.title === "from a worktree").row.repo).toBe(main);
+
+    await (await store.table(TABLES.codebaseMemory)).add([
+      { ...memRow("cm-wt", "webhook in the main repo"), repo: main },
+    ]);
+    const out = await memorySearch(ctx, { query: "webhook", repo: wt });
+    expect(out).toContain("webhook in the main repo");
+  });
+
   it("journal_note queues a daily entry for today", async () => {
     const out = await journalNote(ctx, { text: "thinking out loud" });
     expect(out).toMatch(/Journal note note-/);
@@ -259,6 +304,37 @@ describe("task tools", () => {
     expect(out).toContain("o/r#7: Add web dashboard");
     expect(out).toContain("(due: 2026-07-11)");
     expect(out).not.toContain("finished thing"); // done excluded
+  });
+
+  it("tasks_today names the last sync and warns when older than 24 h", async () => {
+    const { tasksToday } = await import("../src/handlers.js");
+    const stale = await tasksToday(ctx); // rows above were synced at epoch 1
+    expect(stale).toMatch(/last synced \d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+    expect(stale).toMatch(/stale/i);
+    expect(stale).toContain("lzo tasks sync");
+
+    await (await store.table(TABLES.tasks)).add([
+      {
+        id: "clickup:fresh1",
+        source: "clickup",
+        source_id: "fresh1",
+        title: "just synced",
+        description: "{}",
+        status: "todo",
+        sprint: "",
+        url: "u",
+        repo: "",
+        branch: "",
+        pr_url: "",
+        assignee: "me",
+        updated_at: 1,
+        synced_at: Date.now() - 60_000,
+        vector: vecFor("webhook"),
+      },
+    ]);
+    const fresh = await tasksToday(ctx);
+    expect(fresh).toContain("last synced");
+    expect(fresh).not.toMatch(/stale/i);
   });
 
   it("task_update queues a local spool transition + journal comment", async () => {

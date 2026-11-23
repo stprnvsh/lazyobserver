@@ -16,7 +16,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-import { Embedder, Store } from "@lazyobserver/core";
+import { Embedder, redactSecrets, Store } from "@lazyobserver/core";
 
 import {
   dailyBrief,
@@ -31,14 +31,13 @@ import {
 
 export * from "./handlers.js";
 
-async function main(): Promise<void> {
-  const store = await Store.open();
-  const embedder = new Embedder(); // lazy-loads the local model on first use
-  const ctx: Ctx = { store, embedder };
-
+/** The server with every tool registered (transport-agnostic, testable). */
+export function createServer(ctx: Ctx): McpServer {
   const server = new McpServer({ name: "lazyobserver", version: "0.1.0" });
+  // tool output is a handoff into a session: always scrubbed, since rows
+  // captured with redaction off still hold raw secrets
   const text = (t: string): { content: { type: "text"; text: string }[] } => ({
-    content: [{ type: "text", text: t }],
+    content: [{ type: "text", text: redactSecrets(t).text }],
   });
 
   server.tool(
@@ -117,7 +116,13 @@ async function main(): Promise<void> {
     async (args) => text(await taskUpdate(ctx, args)),
   );
 
-  await server.connect(new StdioServerTransport());
+  return server;
+}
+
+async function main(): Promise<void> {
+  const store = await Store.open();
+  const embedder = new Embedder(); // lazy-loads the local model on first use
+  await createServer({ store, embedder }).connect(new StdioServerTransport());
 }
 
 // only run as a server when executed directly (bin), not when imported

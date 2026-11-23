@@ -99,6 +99,7 @@ export interface StoredTask {
   pr_url: string;
   assignee: string;
   updated_at: number;
+  synced_at: number;
 }
 
 export function rowToStoredTask(r: Record<string, unknown>): StoredTask {
@@ -119,6 +120,7 @@ export function rowToStoredTask(r: Record<string, unknown>): StoredTask {
     pr_url: String(r.pr_url ?? ""),
     assignee: String(r.assignee ?? ""),
     updated_at: Number(r.updated_at ?? 0),
+    synced_at: Number(r.synced_at ?? 0),
   };
 }
 
@@ -242,7 +244,7 @@ export async function updateLocalTask(
       pr_url: patch.pr_url ?? task.pr_url,
       assignee: task.assignee,
       updated_at: Date.now(),
-      synced_at: Date.now(),
+      synced_at: task.synced_at, // a local update is not a sync
     },
   });
 }
