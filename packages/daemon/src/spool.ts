@@ -6,13 +6,16 @@
  * (surface hints + timestamp). Files are deleted only AFTER the rows they
  * produced are durable (Writer.isDurable) — at-least-once, made harmless by
  * filename-derived deterministic ids. Until then they are "in flight" and
- * not queued again.
+ * not queued again. Events from lazyobserver's own runs (the eod distiller)
+ * are dropped: hooks installed before the LAZYOBSERVER_SKIP guard still
+ * fire for them.
  */
 import { readdir, readFile, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 
 import {
   attributePath,
+  isSelfCaptureSession,
   loadConfig,
   paths,
   redactRecord,
@@ -143,6 +146,12 @@ function capPayload(payload: Record<string, unknown>): string {
       });
 }
 
+/** Is this event from one of lazyobserver's own runs? By cwd or transcript path. */
+function fromOwnRun({ payload }: SpoolEvent): boolean {
+  const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+  return isSelfCaptureSession({ cwd: str(payload.cwd), transcriptPath: str(payload.transcript_path) });
+}
+
 export function toEventRow(
   fileName: string,
   evt: SpoolEvent,
@@ -233,7 +242,7 @@ export async function processSpoolOnce(
     try {
       const content = await readFile(path.join(dir, file), "utf8");
       const evt = parseSpoolFile(content);
-      if (evt) {
+      if (evt && !fromOwnRun(evt)) {
         const row = toEventRow(file, evt, cfg);
         writer.queueEvent(row);
         if (row.session_id) {
@@ -247,7 +256,7 @@ export async function processSpoolOnce(
           });
         }
       }
-      // unparsable files are released too (never re-loop)
+      // unparsable and own-run files are released too (never re-loop)
       waiting.set(file, writer.mark());
       ingested++;
     } catch {
