@@ -4,12 +4,14 @@
  * For every configured profile (each has its own Claude config dir):
  *   1. back up settings.json (timestamped, once per run)
  *   2. merge our hooks + OTel env in, non-destructively
- *   3. write the hook script to ~/.lazyobserver/bin/lazyobserver-hook.sh
+ *   3. write the hook script to ~/.lazyobserver/bin/lazyobserver-hook.sh,
+ *      guarded so it writes nothing under LAZYOBSERVER_SKIP (lazyobserver's
+ *      own runs, e.g. the eod distiller)
  */
 import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { loadConfig, paths } from "@lazyobserver/core";
+import { loadConfig, paths, withSkipGuard } from "@lazyobserver/core";
 
 import { HOOK_SCRIPT } from "./script.js";
 import { mergeSettings, unmergeSettings } from "./settings.js";
@@ -75,7 +77,7 @@ export async function installCapture(
 
   const script = hookScriptPath();
   await mkdir(path.dirname(script), { recursive: true });
-  await writeFile(script, HOOK_SCRIPT, "utf8");
+  await writeFile(script, withSkipGuard(HOOK_SCRIPT), "utf8");
   await chmod(script, 0o755);
 
   let brief: string | null = null;
