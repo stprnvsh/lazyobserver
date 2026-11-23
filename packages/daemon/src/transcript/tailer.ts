@@ -17,6 +17,8 @@
  *    3 s), and entries for deleted transcripts are pruned
  *  - on the VERY FIRST scan, pre-existing files start at EOF (no historic
  *    backfill — that's an explicit M3 import, not a surprise CPU burn)
+ *  - transcripts of lazyobserver's own runs (the eod distiller) are never
+ *    read; lines whose cwd is inside the lazyobserver home are dropped
  */
 import {
   open,
@@ -32,6 +34,7 @@ import path from "node:path";
 import {
   attributePath,
   chunkText,
+  isSelfCaptureSession,
   paths,
   redactSecrets,
   type Config,
@@ -191,6 +194,8 @@ export class TranscriptTailer {
     profile: string,
     firstScan: boolean,
   ): Promise<number> {
+    // the eod distiller's transcripts (subagents included): no offset, no read
+    if (isSelfCaptureSession({ transcriptPath: file })) return 0;
     let size: number;
     try {
       size = (await stat(file)).size;
@@ -278,6 +283,9 @@ export class TranscriptTailer {
       if (!line.trim()) continue;
       this.counters.linesParsed++;
       const { messages, meta } = parseTranscriptLine(line);
+      count++;
+      // a lazyobserver run filed under another project slug
+      if (isSelfCaptureSession({ cwd: meta?.cwd })) continue;
       // worktrees and subdirectories count as their main repo
       const { repo, workspace } = meta?.cwd
         ? attributePath(cfg, meta.cwd)
@@ -336,7 +344,6 @@ export class TranscriptTailer {
           this.counters.messagesQueued++;
         }
       }
-      count++;
     }
     return count;
   }
