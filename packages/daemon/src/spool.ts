@@ -12,12 +12,11 @@ import { readdir, readFile, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  attributePath,
   loadConfig,
-  normalizeRepoPath,
   paths,
   redactRecord,
   redactSecrets,
-  workspacesForRepo,
   type Config,
 } from "@lazyobserver/core";
 
@@ -152,8 +151,8 @@ export function toEventRow(
   const payload = evt.payload;
   const { kind, actor } = kindAndActor(payload);
   const cwd = typeof payload.cwd === "string" ? payload.cwd : "";
-  const repo = cwd ? normalizeRepoPath(cwd) : "";
-  const workspaces = repo ? workspacesForRepo(cfg, repo) : [];
+  // worktrees and subdirectories count as their main repo
+  const { repo, workspace } = cwd ? attributePath(cfg, cwd) : { repo: "", workspace: "" };
   return {
     id: fileName.replace(/^evt-/, "").replace(/\.json$/, ""),
     ts: evt.envelope.ts ?? Date.now(),
@@ -162,7 +161,7 @@ export function toEventRow(
     actor,
     kind,
     repo,
-    workspace: workspaces.map((w) => w.name).join(",") || "",
+    workspace,
     branch: "",
     task_id: String(evt.envelope.task ?? ""),
     payload: cfg.settings.redaction.enabled
