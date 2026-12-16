@@ -111,3 +111,4 @@ export {
   type KnowledgeNote,
   type NoteKind,
 } from "./knowledge.js";
+export { buildHandoff, renderHandoff, type HandoffV1 } from "./handoff.js";
