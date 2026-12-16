@@ -236,11 +236,12 @@ export async function backfill(store: Store, opts: BackfillOptions): Promise<Bac
     .select(await existing(evTbl, ["id", "ts", "session_id", "kind", "repo", "workspace", "branch", "ticket", "step", "repo_id", "refs"]))
     .toArray()) as Row[];
   const refsById = new Map<string, string>();
-  const promptTickets = new Map<string, string[]>();
+  /** sessions without a transcript: each prompt starts a turn (its one ticket, or none) */
+  const promptTurns = new Map<string, { ts: number; ticket: string }[]>();
   for (const r of (await evTbl
     .query()
-    .where("(kind = 'command' AND (payload LIKE '%commit%' OR payload LIKE '%/pull/%')) OR (kind = 'prompt' AND (payload LIKE '%CU-%' OR payload LIKE '%cu-%' OR payload LIKE '%clickup.com/t/%'))")
-    .select(["id", "kind", "session_id", "payload"])
+    .where("(kind = 'command' AND (payload LIKE '%commit%' OR payload LIKE '%/pull/%')) OR kind = 'prompt'")
+    .select(["id", "kind", "ts", "session_id", "payload"])
     .toArray()) as Row[]) {
     let payload: Row = {};
     try {
@@ -255,9 +256,21 @@ export async function backfill(store: Store, opts: BackfillOptions): Promise<Bac
       if (refs) refsById.set(String(r.id), refs);
     } else {
       const found = ticketsInText(str(payload.prompt));
-      if (found.length === 1) promptTickets.set(String(r.session_id), [...(promptTickets.get(String(r.session_id)) ?? []), found[0]]);
+      const turns = promptTurns.get(String(r.session_id)) ?? [];
+      turns.push({ ts: Number(r.ts), ticket: found.length === 1 ? found[0] : "" });
+      promptTurns.set(String(r.session_id), turns);
     }
   }
+  for (const t of promptTurns.values()) t.sort((a, b) => a.ts - b.ts);
+  /** the ticket of the prompt turn an event falls in */
+  const turnTicket = (sid: string, ts: number): string => {
+    let ticket = "";
+    for (const t of promptTurns.get(sid) ?? []) {
+      if (t.ts > ts) break;
+      ticket = t.ticket;
+    }
+    return ticket;
+  };
   const sessionRows = (await (await store.table(TABLES.sessions)).query().toArray()) as Row[];
   const sessionById = new Map(sessionRows.map((s) => [String(s.id), s]));
   const repoIds = new Map<string, string>();
@@ -276,7 +289,8 @@ export async function backfill(store: Store, opts: BackfillOptions): Promise<Bac
       repo,
       workspace: str(r.workspace) || p?.workspace || str(sess?.workspace),
       branch: str(r.branch) || p?.branch || "",
-      ticket: str(r.ticket) || p?.ticket || ticketFromBranch(str(r.branch)) || (promptTickets.get(sid)?.[0] ?? "") || ticketFromPath(repo),
+      // the transcript timeline decides when there is one; else branch, prompt turn, folder
+      ticket: str(r.ticket) || (p ? p.ticket : ticketFromBranch(str(r.branch)) || turnTicket(sid, Number(r.ts)) || ticketFromPath(repo)),
       step: str(r.step),
       repo_id: str(r.repo_id) || p?.repo_id || repoIdFor(repo),
       refs: str(r.refs) || refsById.get(String(r.id)) || "",

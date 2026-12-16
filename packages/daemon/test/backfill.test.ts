@@ -67,6 +67,14 @@ beforeAll(async () => {
     id, ts: T0 + dt, session_id: "s1", surface: "cli", actor: "agent", kind, repo, workspace: "transcality",
     branch: "", task_id: "", payload: JSON.stringify(payload), tokens_in: 0, tokens_out: 0, cost_usd: 0, ...extra,
   });
+  // a session with no transcript left: only its hook events
+  const s9 = (id: string, dt: number, kind: string, payload: object) => ({ ...ev(id, dt, kind, payload), session_id: "s9" });
+  await (await store.table(TABLES.events)).add([
+    s9("q1", 1_000, "prompt", { prompt: "work on CU-86c7turn1 now" }),
+    s9("x1", 2_000, "command", {}),
+    s9("q2", 3_000, "prompt", { prompt: "something unrelated" }),
+    s9("x2", 4_000, "command", {}),
+  ]);
   await (await store.table(TABLES.events)).add([
     ev("p2", 59_000, "prompt", { hook_event_name: "UserPromptSubmit", prompt: "build it", cwd: repo }),
     ev("c1", 62_000, "command", {
@@ -117,6 +125,8 @@ describe("backfill", () => {
     expect(ev["otlp-1"]).toMatchObject({ repo, workspace: "transcality", ticket: "CU-86c1abc2d" });
     expect(ev["use-msg_1"]).toMatchObject({ kind: "usage", tokens_in: 2, tokens_out: 30, ticket: "CU-86c5plan1" });
     expect(ev["use-msg_2"]).toMatchObject({ kind: "usage", tokens_out: 7 });
+    // without a transcript, a prompt's ticket covers its turn only
+    expect([ev.q1.ticket, ev.x1.ticket, ev.q2.ticket ?? "", ev.x2.ticket ?? ""]).toEqual(["CU-86c7turn1", "CU-86c7turn1", "", ""]);
 
     const [s] = await (await store.table(TABLES.sessions)).query().toArray();
     expect(s).toMatchObject({
