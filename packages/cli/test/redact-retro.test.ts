@@ -7,7 +7,7 @@
  * Secrets are synthetic and assembled at runtime.
  */
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +18,7 @@ import { Store, TABLES } from "@lazyobserver/core";
 
 const run = promisify(execFile);
 const cliDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist/index.js");
-const SECRET = ["Rr", "8u", "Kk", "3w", "Yy", "6n", "Bb", "5c"].join("") + "PpQq";
+const SECRET = ["Rr", "8u", "Kk", "3w", "Yy", "6n", "Bb", "5c"].join("") + "Pp7Qq";
 let tmp: string;
 
 const lzo = (args: string[]) =>
@@ -55,7 +55,9 @@ describe("lzo redact --retro", () => {
   });
 
   it("scrubs the store, the exports and the logs", { timeout: 60_000 }, async () => {
-    const { stdout } = await lzo(["redact", "--retro"]);
+    cpSync(path.join(tmp, "db"), path.join(tmp, "clone"), { recursive: true });
+    const { stdout } = await lzo(["redact", "--retro", "--values-from", path.join(tmp, "clone")]);
+    expect(stdout).toMatch(/verified: row counts kept, 0 new invalid JSON payloads, paths unchanged, 0 of \d+ scrubbed values left/);
     expect(stdout).toMatch(/1 row\(s\) scrubbed/);
     expect(stdout).toMatch(/files: 1 of 1 scrubbed/);
     expect(readFileSync(path.join(tmp, "exports", "day-2026-12-01.md"), "utf8")).toBe("token: [REDACTED]\n");
@@ -63,5 +65,17 @@ describe("lzo redact --retro", () => {
     const [m] = await (await store.table(TABLES.messages)).query().toArray();
     expect(m.content).toBe("use password=[REDACTED]");
     store.close();
+  });
+
+  it("--verify --clone passes now and fails once a scrubbed value is back", { timeout: 60_000 }, async () => {
+    const clone = path.join(tmp, "clone");
+    expect((await lzo(["redact", "--verify", "--clone", clone])).stdout).toMatch(/clone check passed/);
+    const store = await Store.open(path.join(tmp, "db"));
+    await (await store.table(TABLES.messages)).add([
+      { id: "m2", session_id: "s", ts: 2, role: "user", seq: 0, content: `bare ${SECRET} again`, repo: "", profile: "", vector: new Array(384).fill(0) },
+    ]);
+    store.close();
+    const err = await lzo(["redact", "--verify", "--clone", clone]).then(() => null, (e: { stdout: string }) => e);
+    expect(err?.stdout).toMatch(/clone check FAILED.*1 of \d+ scrubbed values left/s);
   });
 });
