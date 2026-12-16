@@ -74,3 +74,14 @@ export {
 export { getSecret, setSecret } from "./secrets.js";
 export { redactSecrets, redactRecord, type RedactionResult } from "./redact.js";
 export { retroRedact, retroRedactFiles, type RetroResult } from "./retro.js";
+export {
+  currentBranch,
+  normalizeStep,
+  parseRepoId,
+  repoIdOf,
+  ticketFromBranch,
+  ticketFromPath,
+  ticketsInText,
+  WORKFLOW_STEPS,
+  type WorkflowStep,
+} from "./ticket.js";
