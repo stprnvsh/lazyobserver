@@ -46,7 +46,7 @@ const root = (name: string): { profile: string; dir: string } => ({
 
 async function tailer(roots: { profile: string; dir: string }[]): Promise<[TranscriptTailer, Writer]> {
   const writer = new Writer(new FakeStore(0).asStore(), fakeEmbed);
-  const t = new TranscriptTailer(roots, writer, () => cfg);
+  const t = new TranscriptTailer(roots, writer, () => cfg, { minSaveIntervalMs: 0 }); // every sweep saves here
   await t.loadState();
   return [t, writer];
 }
@@ -112,5 +112,40 @@ describe("transcript state hygiene", () => {
     await writeFile(path.join(root("a").dir, "new.jsonl"), line("u-4"));
     await onlyA.sweep();
     expect(Object.keys(await offsets())).toContain(kept);
+  });
+});
+
+describe("state write debounce", () => {
+  it("a sweep saves the state at most once per minSaveIntervalMs; checkpoint() always saves", async () => {
+    // transcript-state.json (296 KB live) was rewritten on every confirmed
+    // window, about every 30 s while working: ~35 MB an hour
+    const dir = path.join(tmp, "debounce");
+    await mkdir(path.join(dir, "p"), { recursive: true });
+    let clock = 1_000_000;
+    const fake = new FakeStore(0);
+    const writer = new Writer(fake.asStore(), fakeEmbed);
+    const tailer = new TranscriptTailer([{ profile: "work", dir }], writer, () => cfg, {
+      minSaveIntervalMs: 120_000,
+      now: () => clock,
+    });
+    await tailer.loadState();
+    await tailer.sweep(); // first scan: saved
+    const file = path.join(dir, "p", "t.jsonl");
+    let saves = 0;
+    const orig = tailer.saveState.bind(tailer);
+    tailer.saveState = async () => {
+      saves++;
+      await orig();
+    };
+    for (let i = 0; i < 5; i++) {
+      await writeFile(file, line(`d${i}`), { flag: "a" });
+      clock += 30_000;
+      await tailer.sweep();
+      await writer.flush();
+      await tailer.sweep();
+    }
+    expect(saves).toBe(1); // at 120 s, the first due save
+    await tailer.checkpoint();
+    expect(saves).toBe(2);
   });
 });

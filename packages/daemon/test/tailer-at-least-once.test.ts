@@ -49,7 +49,7 @@ const roots = (): { profile: string; dir: string }[] => [
 ];
 
 async function start(writer: Writer): Promise<TranscriptTailer> {
-  const tailer = new TranscriptTailer(roots(), writer, () => cfg);
+  const tailer = new TranscriptTailer(roots(), writer, () => cfg, { minSaveIntervalMs: 0 }); // every sweep saves here
   await tailer.loadState();
   return tailer;
 }

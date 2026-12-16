@@ -13,8 +13,9 @@
  *    partial trailing lines wait for the next sweep
  *  - one failing file never blocks the others; reading pauses while the
  *    writer holds `highWater` unflushed rows
- *  - the state file is written only when it changed (it was rewritten every
- *    3 s), and entries for deleted transcripts are pruned
+ *  - the state file is written only when it changed, at most every 2 min
+ *    from a sweep (296 KB rewritten every ~30 s was ~35 MB an hour), and
+ *    entries for deleted transcripts are pruned
  *  - on the VERY FIRST scan, pre-existing files start at EOF (no historic
  *    backfill — that's an explicit M3 import, not a surprise CPU burn)
  *  - transcripts of lazyobserver's own runs (the eod distiller) are never
@@ -57,6 +58,9 @@ export interface TailerOptions {
   highWater?: number;
   /** repo, branch and ticket attribution (shared with the spool) */
   attributor?: Attributor;
+  /** a sweep writes the state file at most this often (checkpoint() always does) */
+  minSaveIntervalMs?: number;
+  now?: () => number;
 }
 
 export class TranscriptTailer {
@@ -73,6 +77,9 @@ export class TranscriptTailer {
   private readonly maxLineBytes: number;
   private readonly highWater: number;
   private readonly attributor: Attributor;
+  private readonly minSaveIntervalMs: number;
+  private readonly now: () => number;
+  private lastSave = 0;
   readonly counters = {
     linesParsed: 0,
     messagesQueued: 0,
@@ -96,6 +103,8 @@ export class TranscriptTailer {
     this.maxLineBytes = opts.maxLineBytes ?? 64 * 1024 * 1024;
     this.highWater = opts.highWater ?? 5_000;
     this.attributor = opts.attributor ?? new Attributor();
+    this.minSaveIntervalMs = opts.minSaveIntervalMs ?? 120_000;
+    this.now = opts.now ?? Date.now;
   }
 
   async loadState(): Promise<void> {
@@ -108,8 +117,13 @@ export class TranscriptTailer {
     this.unconfirmed.clear();
   }
 
-  /** Persist offsets whose rows are now durable (also called at shutdown). */
-  async checkpoint(): Promise<void> {
+  /**
+   * Persist offsets whose rows are now durable (also called at shutdown).
+   * With `due`, the file is written only if minSaveIntervalMs has passed
+   * since the last write: a crash then re-reads at most that much, which
+   * deterministic ids make harmless.
+   */
+  async checkpoint(opts: { due?: boolean } = {}): Promise<void> {
     for (const [file, windows] of this.unconfirmed) {
       while (windows.length > 0 && this.writer.isDurable(windows[0].mark)) {
         this.state.offsets[file] = windows.shift()!.offset;
@@ -118,7 +132,9 @@ export class TranscriptTailer {
       if (windows.length === 0) this.unconfirmed.delete(file);
     }
     if (!this.dirty) return;
+    if (opts.due && this.now() - this.lastSave < this.minSaveIntervalMs) return;
     await this.saveState();
+    this.lastSave = this.now();
     this.dirty = false;
   }
 
@@ -189,7 +205,7 @@ export class TranscriptTailer {
       else this.lag.delete(file);
     }
     this.counters.lagBytes = lag;
-    await this.checkpoint();
+    await this.checkpoint({ due: true });
     return processed;
   }
 
