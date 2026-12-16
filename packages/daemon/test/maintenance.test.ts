@@ -60,6 +60,18 @@ describe("nightly maintenance", () => {
     expect(fake.optimizeCalls[1]).toEqual({ events: 4 }); // dirty check against the baseline
   });
 
+  it("prunes the versions the compaction replaced at once (keepVersionsMs 0)", async () => {
+    // pruning versions older than 1 h kept the pre-compaction copy until the
+    // next night: events.lance held 2x its rows (store-prune.test)
+    const fake = new FakeStore(0);
+    fake.versions = { events: 4 };
+    clock = at(22, 1);
+    const m = await started(fake);
+    clock = at(22, 3, 5);
+    await m.tick();
+    expect(fake.optimizeKeep.at(-1)).toBe(0);
+  });
+
   it("a first start after 03:00 waits for the next night", async () => {
     const fake = new FakeStore(0);
     clock = at(22, 14);

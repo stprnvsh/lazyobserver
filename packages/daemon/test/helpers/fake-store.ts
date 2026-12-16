@@ -78,12 +78,16 @@ export class FakeStore {
   /** versions optimizeChanged() reports; `seen` arguments are recorded */
   versions: Record<string, number> = {};
   readonly optimizeCalls: Record<string, number>[] = [];
+  /** keepVersionsMs of each optimizeChanged call (undefined = the default) */
+  readonly optimizeKeep: (number | undefined)[] = [];
 
   async optimizeChanged(
     seen: Record<string, number>,
+    keepVersionsMs?: number,
   ): Promise<{ versions: Record<string, number>; optimized: string[] }> {
     return this.op("optimizeChanged", () => {
       this.optimizeCalls.push({ ...seen });
+      this.optimizeKeep.push(keepVersionsMs);
       return { versions: { ...this.versions }, optimized: [] };
     });
   }

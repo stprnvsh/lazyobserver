@@ -4,8 +4,8 @@
  *  - every tick: create the FTS indexes that are missing (reads only,
  *    unless one has to be created)
  *  - nightly: the first tick at or after 03:00 local compacts the tables
- *    whose version moved since their last compaction and prunes versions
- *    older than 1 h. The old hourly optimize rewrote events (~569 MB) and
+ *    whose version moved since their last compaction and prunes every
+ *    older version (a reader still on one at 03:00 retries). The old hourly optimize rewrote events (~569 MB) and
  *    messages (~187 MB) whole each time, about 18 GB of writes a day, and
  *    gave untouched tables a new version every hour.
  *
@@ -62,7 +62,9 @@ export class Maintenance {
     return this.lane.run(async () => {
       const created = await this.store.ensureFtsIndexes();
       if (this.slot() === this.state.lastCompaction) return { created, optimized: [] };
-      const { versions, optimized } = await this.store.optimizeChanged(this.state.versions);
+      // keep no older version: the last pre-compaction one is seconds old, and
+      // keeping it kept a whole second copy of every compacted table a day
+      const { versions, optimized } = await this.store.optimizeChanged(this.state.versions, 0);
       this.state = { lastCompaction: this.slot(), versions };
       await this.save();
       return { created, optimized };

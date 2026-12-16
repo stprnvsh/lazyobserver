@@ -18,7 +18,7 @@
  *  - maintenance     every 10min (creates missing FTS indexes; the first
  *                                tick at/after 03:00 local compacts the
  *                                tables written since their last compaction
- *                                and prunes versions older than 1h)
+ *                                and prunes every older version)
  */
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
