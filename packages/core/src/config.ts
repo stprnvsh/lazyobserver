@@ -177,7 +177,7 @@ export async function removeProfile(name: string): Promise<void> {
 
 export async function addWorkspace(
   name: string,
-  opts: { repos?: string[]; profile?: string },
+  opts: { repos?: string[]; profile?: string; githubOrgs?: string[] },
 ): Promise<Workspace> {
   const cfg = await loadConfig();
   if (cfg.workspaces.some((w) => w.name === name)) {
@@ -190,6 +190,7 @@ export async function addWorkspace(
     name,
     repos: [...new Set((opts.repos ?? []).map(normalizeRepoPath))],
     profile: opts.profile,
+    githubOrgs: [...new Set(opts.githubOrgs ?? [])],
   });
   cfg.workspaces.push(ws);
   await saveConfig(cfg);

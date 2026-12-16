@@ -26,15 +26,21 @@ export function workspaceCommand(): Command {
     .command("add <name>")
     .option("--repos <paths>", "comma-separated repo folder paths")
     .option("--profile <name>", "pin a profile to this workspace")
+    .option(
+      "--github-orgs <orgs>",
+      "comma-separated GitHub orgs: every repo whose origin is on one belongs here, no list needed",
+    )
     .description("create a workspace")
     .action(
-      async (name: string, opts: { repos?: string; profile?: string }) => {
+      async (name: string, opts: { repos?: string; profile?: string; githubOrgs?: string }) => {
         const ws = await addWorkspace(name, {
           repos: opts.repos ? opts.repos.split(",").map((s) => s.trim()) : [],
           profile: opts.profile,
+          githubOrgs: opts.githubOrgs ? opts.githubOrgs.split(",").map((s) => s.trim()).filter(Boolean) : [],
         });
         ok(
           `workspace "${ws.name}" — ${ws.repos.length} repo(s)` +
+            (ws.githubOrgs.length ? `, GitHub orgs: ${ws.githubOrgs.join(", ")}` : "") +
             (ws.profile ? `, profile: ${ws.profile}` : ""),
         );
       },

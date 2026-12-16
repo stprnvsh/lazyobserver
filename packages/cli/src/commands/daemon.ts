@@ -21,6 +21,45 @@ const run = promisify(execFile);
 const require_ = createRequire(import.meta.url);
 
 const PLIST_LABEL = "com.lazyobserver.daemon";
+const DAILY_LABEL = "com.lazyobserver.daily";
+
+const xmlEscape = (s: string): string =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
+ * The daily job's launchd agent: `lzo daily --catch-up` at 07:10 (memory
+ * import, task sync, eod for days without a day doc, the day's handoff).
+ * launchd's PATH lacks nvm and ~/.local/bin, where `claude` lives, so the
+ * PATH found at install time is pinned.
+ */
+export function dailyPlist(o: { node: string; cli: string; pathEnv: string; logs: string }): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${DAILY_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${xmlEscape(o.node)}</string>
+    <string>${xmlEscape(o.cli)}</string>
+    <string>daily</string>
+    <string>--catch-up</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>7</integer>
+    <key>Minute</key><integer>10</integer>
+  </dict>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>${xmlEscape(o.pathEnv)}</string>
+  </dict>
+  <key>StandardOutPath</key><string>${xmlEscape(o.logs)}/daily.log</string>
+  <key>StandardErrorPath</key><string>${xmlEscape(o.logs)}/daily.log</string>
+</dict>
+</plist>
+`;
+}
 
 function daemonEntry(): string {
   return require_.resolve("@lazyobserver/daemon");
@@ -153,6 +192,28 @@ export function daemonCommand(): Command {
         await run("launchctl", ["load", "-w", plistPath()]);
         ok(`launchd agent loaded: ${plistPath()}`);
         info("daemon now starts at login and restarts if it dies");
+      } catch (err) {
+        fail(`launchctl failed: ${(err as Error).message}`);
+        process.exitCode = 1;
+      }
+    });
+
+  cmd
+    .command("install-daily")
+    .description("run `lzo daily --catch-up` every day at 07:10 (macOS launchd)")
+    .action(async () => {
+      const file = path.join(os.homedir(), "Library", "LaunchAgents", `${DAILY_LABEL}.plist`);
+      const cli = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../index.js");
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(
+        file,
+        dailyPlist({ node: process.execPath, cli, pathEnv: process.env.PATH ?? "/usr/bin:/bin", logs: paths.logs() }),
+        "utf8",
+      );
+      try {
+        await run("launchctl", ["unload", file]).catch(() => undefined);
+        await run("launchctl", ["load", "-w", file]);
+        ok(`daily job loaded: ${file} (07:10: lzo daily --catch-up)`);
       } catch (err) {
         fail(`launchctl failed: ${(err as Error).message}`);
         process.exitCode = 1;
