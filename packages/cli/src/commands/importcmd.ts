@@ -37,8 +37,25 @@ export async function importClaudeMemory(store?: Store): Promise<void> {
     for (const repo of ws.repos) slugToRepo.set(repoToSlug(repo), repo);
   }
 
+  // imported rows by id: an unchanged file is not queued again (the daily
+  // job re-runs the import; re-queuing every file re-embedded all of them)
+  const st = store ?? (await Store.open());
+  const known = new Map<string, number>();
+  try {
+    for (const r of (await (await st.table(TABLES.codebaseMemory))
+      .query()
+      .where("source_session LIKE 'import:%' AND status = 'active'")
+      .select(["id", "updated_at"])
+      .toArray()) as { id: string; updated_at: number }[]) {
+      known.set(String(r.id), Number(r.updated_at));
+    }
+  } catch {
+    /* no store yet */
+  }
+
   let queued = 0;
   let skipped = 0;
+  let unchanged = 0;
   for (const profile of cfg.profiles) {
     const projectsDir = path.join(profile.claudeConfigDir, "projects");
     let projectSlugs: string[];
@@ -66,6 +83,10 @@ export async function importClaudeMemory(store?: Store): Promise<void> {
           }
           const mtime = (await stat(full)).mtimeMs;
           const id = `import-${createHash("sha1").update(full).digest("hex").slice(0, 16)}`;
+          if ((known.get(id) ?? -1) >= mtime) {
+            unchanged++;
+            continue;
+          }
           await queueMemWrite({
             table: "codebase_memory",
             row: {
@@ -91,9 +112,9 @@ export async function importClaudeMemory(store?: Store): Promise<void> {
     }
   }
 
-  const superseded = await supersedeVanished(store ?? (await Store.open()));
+  const superseded = await supersedeVanished(st);
 
-  ok(`queued ${queued} memories for import${skipped ? ` (${skipped} skipped)` : ""}`);
+  ok(`queued ${queued} memories for import${skipped ? ` (${skipped} skipped)` : ""}${unchanged ? `, ${unchanged} unchanged` : ""}`);
   if (superseded) ok(`${superseded} imported memories superseded (source file gone)`);
   info("the daemon embeds and commits them within a couple of seconds");
   info("re-running is safe — ids derive from file paths (update, not duplicate)");

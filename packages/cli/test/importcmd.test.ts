@@ -8,6 +8,7 @@
  *    path, not "" (only explicitly listed repos were mapped before).
  * Rows go through the daemon's real spool ingest, as in production.
  */
+import { readdir, utimes } from "node:fs/promises";
 import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -119,6 +120,22 @@ describe("import claude-memory", () => {
     await importClaudeMemory(store); // superseding happens once
     await processSpoolOnce(writer);
     expect(await rows()).toEqual(after);
+  });
+});
+
+describe("import claude-memory, daily", () => {
+  it("queues only files that are new or changed since their import", async () => {
+    // the daily job re-imports: re-queuing all 408 files re-embedded them every day
+    const spoolFiles = async () => (await readdir(path.join(tmp, "spool"))).filter((f) => f.startsWith("mem-")).length;
+    await importClaudeMemory(store);
+    await processSpoolOnce(writer);
+    await importClaudeMemory(store);
+    expect(await spoolFiles()).toBe(0);
+    const later = new Date(Date.now() + 5_000);
+    await utimes(path.join(memDir, "a.md"), later, later);
+    await importClaudeMemory(store);
+    expect(await spoolFiles()).toBe(1);
+    await processSpoolOnce(writer);
   });
 });
 
