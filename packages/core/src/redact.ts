@@ -21,7 +21,7 @@ type Replace = (match: string, ...groups: string[]) => string;
 
 /** values that look assigned but are not secrets (types, references, markers) */
 const NOT_A_VALUE =
-  String.raw`(?!(?:string|number|boolean|null|undefined|true|false|none|required|optional|object|unknown|str|int|bool|list|dict|any)\b)(?![$<{-]|process\.env|os\.environ|\[REDACTED|\.{0,2}\/|~\/)(?![\d.]+(?![^\s"'&,;]))`;
+  String.raw`(?!(?:string|number|boolean|null|undefined|true|false|none|required|optional|object|unknown|str|int|bool|list|dict|any)\b)(?![$<{-]|process\.env|os\.environ|\[REDACTED|\.{0,2}\/|~\/)(?![\d.]+(?![^\s"'&,;\\]))`;
 
 /** names that hold a reference to a secret, not the secret (TOKEN_FILE, --token-path) */
 const NAMES_A_REFERENCE = /(?:file|path|dir|type|count|len|length|name|id|tokens)$/i;
@@ -31,9 +31,14 @@ const SECRET_NAME =
   String.raw`[\w-]*(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|account[_-]?key|private[_-]?key|credential)[\w-]*`;
 
 const PATTERNS: [RegExp, Replace][] = [
-  // key material blocks (literal or JSON-escaped newlines)
+  // key material blocks (literal or JSON-escaped newlines), PGP included
   [
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g,
+    () => "[REDACTED:private-key]",
+  ],
+  // a truncated key (no END line): to the first character a key cannot hold
+  [
+    /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:\\[nr]|[\sA-Za-z0-9+/=:-])*/g,
     () => "[REDACTED:private-key]",
   ],
   // provider tokens with a recognisable shape
@@ -58,24 +63,27 @@ const PATTERNS: [RegExp, Replace][] = [
   [/\bAIza[0-9A-Za-z_-]{35}/g, () => "[REDACTED:google-key]"],
   [/\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g, () => "[REDACTED:sendgrid-key]"],
   [/\bnpm_[A-Za-z0-9]{36}\b/g, () => "[REDACTED:npm-token]"],
+  [/\bhf_[A-Za-z0-9]{30,}\b/g, () => "[REDACTED:hf-token]"],
   [/\bapi-[A-Fa-f0-9]{32}\b/g, () => "[REDACTED:api-key]"],
   [
     /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g,
     () => "[REDACTED:jwt]",
   ],
-  // Authorization: Bearer|Basic|Token ...
+  // Authorization: Bearer|Basic|Token|Digest ... (basic, digest and token
+  // need a digit or "=" after them: "Basic Authentication" is a word)
   [
-    /\b(bearer|basic|token|digest)\s+(?!\[REDACTED)[A-Za-z0-9._~+/=-]{12,}/gi,
-    (m, scheme) => (/^(bearer|basic|digest)$/i.test(scheme) || /[0-9]/.test(m) ? `${scheme} [REDACTED]` : m),
+    /\b(bearer|basic|token|digest)\s+(?!\[REDACTED)([A-Za-z0-9._~+/=-]{12,})/gi,
+    (m, scheme, value) =>
+      /^bearer$/i.test(scheme) || /[0-9=]/.test(value) ? `${scheme} [REDACTED]` : m,
   ],
   // credentials embedded in URLs — ANY scheme (postgres://, redis://, ...)
   [
-    /(\b[a-z][a-z0-9+.-]*:\/\/)([^\s/:@]+):(?!\[REDACTED\])([^\s/@]+)@/gi,
+    /(\b[a-z][a-z0-9+.-]*:\/\/)([^\s/:@\\]+):(?!\[REDACTED\])([^\s/@\\]+)@/gi,
     (_m, scheme, user) => `${scheme}${user}:[REDACTED]@`,
   ],
   // command-line flags: --password x, --client-secret=x, --token "x"
   [
-    new RegExp(String.raw`(?<![^\s"'=])(--?${SECRET_NAME})(=|\s+)(["']?)${NOT_A_VALUE}[^\s"']{4,}`, "gi"),
+    new RegExp(String.raw`(?<![^\s"'=])(--?${SECRET_NAME})(=|\s+)(\\?["']?)${NOT_A_VALUE}[^\s"'\\]{4,}`, "gi"),
     (m, flag, sep, quote) =>
       NAMES_A_REFERENCE.test(flag) ? m : `${flag}${sep}${quote}[REDACTED]`,
   ],
@@ -88,7 +96,9 @@ const PATTERNS: [RegExp, Replace][] = [
   // key/value assignments, env-style names included (PGPASSWORD=..., DB_SECRET: "...",
   // SECRET_KEY = '...', "client_secret": "...", AccountKey=...)
   [
-    new RegExp(String.raw`(?<![:/])\b(${SECRET_NAME})(["']?\s*[=:]\s*["']?)${NOT_A_VALUE}[^\s"'&,;]{6,}`, "gi"),
+    // a value never takes a backslash: inside serialized JSON that would eat
+    // the escape of a quote and break the document
+    new RegExp(String.raw`(?<![:/])\b(${SECRET_NAME})(\\?["']?\s*[=:]\s*\\?["']?)${NOT_A_VALUE}[^\s"'&,;\\]{6,}`, "gi"),
     (m, name, sep) => (NAMES_A_REFERENCE.test(name) ? m : `${name}${sep}[REDACTED]`),
   ],
 ];
@@ -109,6 +119,40 @@ export function redactSecrets(text: string): RedactionResult {
   return { text: out, hits };
 }
 
+/** Every string inside a parsed JSON value, redacted; counts hits. */
+function redactJsonValue(v: unknown, acc: { hits: number }): unknown {
+  if (typeof v === "string") {
+    const r = redactSecrets(v);
+    acc.hits += r.hits;
+    return r.text;
+  }
+  if (Array.isArray(v)) return v.map((x) => redactJsonValue(x, acc));
+  if (v && typeof v === "object") {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactJsonValue(x, acc)]));
+  }
+  return v;
+}
+
+/**
+ * Redact a stored text: a JSON document field by field (it stays valid
+ * JSON, and an unchanged one stays byte-identical), anything else as text.
+ */
+export function redactText(text: string): RedactionResult {
+  const t = text.trimStart();
+  if (t.startsWith("{") || t.startsWith("[")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return redactSecrets(text);
+    }
+    const acc = { hits: 0 };
+    const out = redactJsonValue(parsed, acc);
+    return acc.hits === 0 ? { text, hits: 0 } : { text: JSON.stringify(out), hits: acc.hits };
+  }
+  return redactSecrets(text);
+}
+
 /** Redact every string field of a record (memory rows, task rows, ...). */
 export function redactRecord(
   row: Record<string, unknown>,
@@ -117,7 +161,7 @@ export function redactRecord(
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(row)) {
     if (typeof v === "string") {
-      const r = redactSecrets(v);
+      const r = redactText(v);
       out[k] = r.text;
       hits += r.hits;
     } else {
