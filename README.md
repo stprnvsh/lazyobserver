@@ -171,13 +171,20 @@ and for the workflow `ticket_recall`, `curate_ticket`, `area_recall`,
 ### Redaction
 | Command | What it does |
 |---|---|
-| `lzo redaction on/off/status` | opt-in secret scrubbing (default OFF — everything is local anyway) |
+| `lzo redaction on/off/status` | secret scrubbing at capture (default ON) |
+| `lzo redact --retro [--dry-run]` | re-scrub what is already stored, plus exports and logs |
 
-When ON, secrets are scrubbed at **capture time** (event payloads, transcript
-messages, memory writes) and **export time** (reports, day docs): AWS key ids,
-GitHub/Slack/ClickUp/OpenAI tokens, JWTs, `Bearer` headers, URL-embedded
-credentials, private-key blocks, and generic `password=`/`token:` assignments.
-Not retroactive — rows captured before enabling stay as they were.
+Secrets are scrubbed at **capture time** (event payloads, transcript
+messages, memory writes) and on every **handoff** (reports, day docs, the
+session brief, MCP answers, the web API, notes): AWS key ids and bare
+secret keys, GitHub, GitLab, Slack (tokens and webhooks), ClickUp, Stripe,
+Google, SendGrid, npm, SMTP2GO and OpenAI/Anthropic keys, JWTs, `Bearer`,
+`Basic` and `Token` headers, URL-embedded credentials, private-key blocks,
+`--password`-style flags, `NAME_SECRET=`/`"client_secret":` assignments and
+email addresses. Values that are types, env references, paths or numbers
+are left alone. `lzo redact --retro` applies the current patterns to rows
+captured earlier and prunes every older table version, so no unredacted
+copy stays on disk.
 
 ## Architecture
 
