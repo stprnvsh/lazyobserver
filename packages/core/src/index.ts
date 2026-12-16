@@ -73,7 +73,18 @@ export {
 } from "./selfcapture.js";
 export { getSecret, setSecret } from "./secrets.js";
 export { redactSecrets, redactRecord, redactText, type RedactionResult } from "./redact.js";
-export { retroRedact, retroRedactFiles, type RetroResult } from "./retro.js";
+export {
+  collapseDuplicates,
+  retroRedact,
+  retroRedactFiles,
+  retroSnapshot,
+  verifyAgainstClone,
+  verifyRedaction,
+  type CloneCheck,
+  type RedactionCheck,
+  type RetroResult,
+  type RetroSnapshot,
+} from "./retro.js";
 export {
   currentBranch,
   normalizeStep,
