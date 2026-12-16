@@ -71,6 +71,11 @@ export class Maintenance {
     });
   }
 
+  /** local date of the last nightly compaction */
+  get lastCompaction(): string {
+    return this.state.lastCompaction;
+  }
+
   /** local date of the most recent nightly slot at or before now */
   private slot(): string {
     const d = this.now();

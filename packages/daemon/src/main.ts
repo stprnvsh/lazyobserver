@@ -20,7 +20,7 @@
  *                                tables written since their last compaction
  *                                and prunes every older version)
  */
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import process from "node:process";
@@ -34,6 +34,7 @@ import {
   type Config,
 } from "@lazyobserver/core";
 
+import { Attributor } from "./attribution.js";
 import { OTLP_PORT } from "./capture/install.js";
 import { DiskGuard, type DaemonHealth } from "./health.js";
 import { MAX_EMBED_TOKENS, modelTokenCounter, truncateToTokens } from "./ingest/embed.js";
@@ -104,6 +105,11 @@ export async function runDaemon(): Promise<void> {
 
   const store = await Store.open();
   await store.ensureTables();
+  // tables made by an older build gain the ticket attribution columns
+  const added = await store.migrate();
+  for (const [table, cols] of Object.entries(added)) {
+    console.log(`[daemon] migrated ${table}: added ${cols.join(", ")}`);
+  }
   const embedder = new Embedder();
   await embedder.embed(["daemon warmup"]); // load the model before ingest
   // cut inputs to the model's 256-token window (its tokenizer config says 512)
@@ -125,7 +131,9 @@ export async function runDaemon(): Promise<void> {
     profile: p.name,
     dir: path.join(p.claudeConfigDir, "projects"),
   }));
-  const tailer = new TranscriptTailer(roots, writer, () => cfg);
+  const attributor = new Attributor();
+  await attributor.load();
+  const tailer = new TranscriptTailer(roots, writer, () => cfg, { attributor });
   await tailer.loadState();
 
   let otlpEvents = 0;
@@ -162,9 +170,16 @@ export async function runDaemon(): Promise<void> {
         spoolBacklog: await spoolBacklog(),
         freeDiskBytes: await disk.check(),
         writesPaused: writer.paused,
+        rssBytes: process.memoryUsage.rss(),
+        heapUsedBytes: process.memoryUsage().heapUsed,
+        sessionsInMemory: writer.sessionsInMemory,
+        lastCompaction: maintenance.lastCompaction,
       },
     };
-    await writeFile(stateFile(), JSON.stringify(state, null, 2), "utf8");
+    // readers (lzo status/health) never see a half-written file
+    const tmp = `${stateFile()}.tmp`;
+    await writeFile(tmp, JSON.stringify(state, null, 2), "utf8");
+    await rename(tmp, stateFile());
   };
 
   const startedAt = Date.now();
@@ -195,7 +210,7 @@ export async function runDaemon(): Promise<void> {
 
   every(2_000, async () => {
     spoolSweeps++;
-    await processSpoolOnce(writer, { flush: false });
+    await processSpoolOnce(writer, { flush: false, attributor });
   });
   every(3_000, async () => {
     cfg = await loadConfig(); // pick up new workspaces/repos without restart
@@ -234,7 +249,7 @@ export async function runDaemon(): Promise<void> {
     await Promise.race([closed, new Promise((r) => setTimeout(r, 2_000).unref())]);
     otlp.closeAllConnections();
     try {
-      await processSpoolOnce(writer); // queue late spool files, flush, delete durable ones
+      await processSpoolOnce(writer, { attributor }); // queue late spool files, flush, delete durable ones
       for (let i = 0; i < 10 && writer.pending > 0; i++) await writer.flush();
       await tailer.checkpoint(); // persist offsets whose rows just committed
       await writer.lane.close();

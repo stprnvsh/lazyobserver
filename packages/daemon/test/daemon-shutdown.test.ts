@@ -26,7 +26,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { Store, TABLES } from "@lazyobserver/core";
+import { Store, TABLE_SCHEMAS, TABLES } from "@lazyobserver/core";
+import { Schema } from "apache-arrow";
 
 const pkg = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 let home: string;
@@ -64,6 +65,16 @@ describe("daemon shutdown", () => {
       JSON.stringify({ profiles: [{ name: "t", claudeConfigDir: path.join(home, "claude") }] }),
     );
 
+    // an events table as the previous build created it: the daemon must add
+    // the ticket columns before it writes
+    const pre = await Store.open(path.join(home, "db"));
+    const NEW = new Set(["ticket", "step", "repo_id", "refs"]);
+    await pre.db.createEmptyTable(
+      TABLES.events,
+      new Schema(TABLE_SCHEMAS[TABLES.events].fields.filter((f) => !NEW.has(f.name))),
+    );
+    pre.close();
+
     const child = spawn(process.execPath, [path.join(pkg, "dist/index.js"), "run"], {
       env: { ...process.env, LAZYOBSERVER_HOME: home, LAZYOBSERVER_OTLP_PORT: "0" },
       stdio: ["ignore", "pipe", "pipe"],
@@ -98,6 +109,11 @@ describe("daemon shutdown", () => {
     expect(live.health.tailerLagBytes).toBe(0);
     expect(live.health.errors24h).toEqual({});
     expect(live.health.lastCommit).toEqual({}); // nothing committed before 30 s
+    // memory is reported (RSS was 1.55 GB after 14 days with no history kept)
+    expect(live.health.rssBytes).toBeGreaterThan(10_000_000);
+    expect(live.health.heapUsedBytes).toBeGreaterThan(0);
+    expect(live.health.sessionsInMemory).toBe(1);
+    expect(live.health).toHaveProperty("lastCompaction");
 
     // a session's OTLP exporter keeps its connection alive
     const agent = new http.Agent({ keepAlive: true });
@@ -136,5 +152,8 @@ describe("daemon shutdown", () => {
       .toArray();
     expect(events).toHaveLength(1);
     expect(messages.map((m) => m.id).sort()).toEqual(["sd-1#0#0", "sd-2#0#0"]);
+    // the daemon migrated the tables it opened (ticket attribution columns)
+    const cols = (await (await store.table(TABLES.events)).schema()).fields.map((f) => f.name);
+    expect(cols).toEqual(expect.arrayContaining(["ticket", "step", "repo_id", "refs"]));
   }, 150_000);
 });

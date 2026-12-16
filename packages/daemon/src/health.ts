@@ -19,6 +19,13 @@ export interface DaemonHealth {
   freeDiskBytes: number;
   /** true while writes are paused for low disk */
   writesPaused: boolean;
+  /** resident memory and V8 heap of the daemon process */
+  rssBytes?: number;
+  heapUsedBytes?: number;
+  /** sessions the writer holds in memory */
+  sessionsInMemory?: number;
+  /** local date of the last nightly compaction ("" before the first) */
+  lastCompaction?: string;
 }
 
 const GB = 1_000_000_000;
