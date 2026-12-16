@@ -86,6 +86,39 @@ describe("slimPayload", () => {
   });
 });
 
+describe("hook event redaction", () => {
+  it("keeps the stored payload valid JSON when it scrubs inside quoted strings", async () => {
+    const fake = new FakeStore(0);
+    const writer = new Writer(fake.asStore(), embed);
+    const secret = ["Qw", "8e", "Rt", "5y", "Ui", "3o", "Pa", "7s"].join("");
+    await spool("evt-json1.json", {
+      hook_event_name: "PostToolUse", session_id: "s-json", cwd: repo, tool_name: "Bash",
+      tool_input: { command: `export PGPASSWORD="${secret}" && psql -c "select 'token: abcdefgh'"` },
+      tool_response: { stdout: `{"api_key": "${secret}x"}`, stderr: "" },
+    });
+    await processSpoolOnce(writer, { attributor: new Attributor(path.join(home, "t2.json")) });
+    const row = fake.rows(TABLES.events).find((e) => e.id === "json1")!;
+    expect(() => JSON.parse(String(row.payload))).not.toThrow();
+    expect(String(row.payload)).not.toContain(secret);
+  });
+
+  it("redacts field by field: a key block split across two fields cannot swallow the JSON between them", async () => {
+    const fake = new FakeStore(0);
+    const writer = new Writer(fake.asStore(), embed);
+    await spool("evt-json2.json", {
+      hook_event_name: "PostToolUse", session_id: "s-json", cwd: repo, tool_name: "Bash",
+      tool_input: { command: "echo '-----BEGIN RSA PRIVATE KEY----- MIIEsynthetic'", description: "/r/key.pem" },
+      tool_response: { stdout: "tail -----END RSA PRIVATE KEY-----", stderr: "" },
+    });
+    await processSpoolOnce(writer, { attributor: new Attributor(path.join(home, "t3.json")) });
+    const row = fake.rows(TABLES.events).find((e) => e.id === "json2")!;
+    const parsed = JSON.parse(String(row.payload));
+    expect(parsed.tool_input.description).toBe("/r/key.pem");
+    expect(parsed.tool_response.stdout).toContain("tail");
+    expect(String(row.payload)).not.toContain("MIIEsynthetic");
+  });
+});
+
 describe("hook events", () => {
   it("carry branch, ticket, repo id, step and refs; tags apply to later events", async () => {
     const fake = new FakeStore(0);

@@ -21,6 +21,7 @@ import {
   paths,
   redactRecord,
   redactSecrets,
+  redactText,
   type Config,
 } from "@lazyobserver/core";
 
@@ -244,9 +245,11 @@ export function toEventRow(
     workspace: at.workspace,
     branch: at.branch,
     task_id: String(evt.envelope.task ?? ""),
-    payload: cfg.settings.redaction.enabled
-      ? redactSecrets(capPayload(payload)).text
-      : capPayload(payload),
+    // field by field, before the cap: a pattern run over the serialized JSON
+    // could span two fields and swallow the structure between them
+    payload: capPayload(
+      cfg.settings.redaction.enabled ? (JSON.parse(redactText(JSON.stringify(payload)).text) as Record<string, unknown>) : payload,
+    ),
     tokens_in: 0,
     tokens_out: 0,
     cost_usd: 0,
