@@ -73,6 +73,13 @@ describe("slimPayload", () => {
     const stop = slimPayload({ hook_event_name: "Stop", session_id: "s", last_assistant_message: "z".repeat(5_000) });
     expect(String(stop.last_assistant_message).length).toBeLessThanOrEqual(301);
   });
+  it("bounds nested arrays and objects too (Stop's background_tasks averaged 2.9 KB)", () => {
+    const tasks = Array.from({ length: 20 }, (_, i) => ({ id: `t${i}`, description: "d".repeat(400), status: "running", meta: { log: "l".repeat(2_000) } }));
+    const p = slimPayload({ hook_event_name: "SubagentStop", session_id: "s", background_tasks: tasks });
+    expect(JSON.stringify(p).length).toBeLessThan(2_000);
+    expect((p.background_tasks as unknown[]).length).toBeLessThanOrEqual(5);
+  });
+
   it("keeps prompts and file edits whole (capPayload still bounds them)", () => {
     const prompt = { hook_event_name: "UserPromptSubmit", session_id: "s", prompt: "p".repeat(3_000) };
     expect(slimPayload(prompt)).toEqual(prompt);

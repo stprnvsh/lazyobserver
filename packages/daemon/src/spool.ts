@@ -117,10 +117,19 @@ const OUTPUT_HEAD = 400;
 const cut = (v: unknown, n: number): unknown =>
   typeof v === "string" && v.length > n ? v.slice(0, n) : v;
 
-/** Every string field of an object cut to `n` chars (one level deep). */
-function cutStrings(o: unknown, n: number): unknown {
-  if (!o || typeof o !== "object" || Array.isArray(o)) return cut(o, n);
-  return Object.fromEntries(Object.entries(o as Record<string, unknown>).map(([k, v]) => [k, cut(v, n)]));
+/**
+ * A value with every string cut to `n` chars, arrays to their first 5
+ * items, and nesting below 3 levels dropped (Stop events carried a 2.9 KB
+ * background_tasks array on average).
+ */
+function cutStrings(o: unknown, n: number, depth = 0): unknown {
+  if (typeof o === "string") return cut(o, n);
+  if (!o || typeof o !== "object") return o;
+  if (depth >= 3) return "[…]";
+  if (Array.isArray(o)) return o.slice(0, 5).map((x) => cutStrings(x, Math.min(n, 120), depth + 1));
+  return Object.fromEntries(
+    Object.entries(o as Record<string, unknown>).map(([k, v]) => [k, cutStrings(v, depth ? Math.min(n, 120) : n, depth + 1)]),
+  );
 }
 
 /**
