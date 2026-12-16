@@ -126,6 +126,19 @@ describe("backfill", () => {
     });
   });
 
+  it("dry-runs on a store the previous build made (no new columns yet)", async () => {
+    const { Schema } = await import("apache-arrow");
+    const { TABLE_SCHEMAS } = await import("@lazyobserver/core");
+    const NEW = new Set(["branch", "ticket", "step", "repo_id", "refs", "tickets", "ticket_source"]);
+    const oldSchema = (t: keyof typeof TABLE_SCHEMAS) =>
+      new Schema(TABLE_SCHEMAS[t].fields.filter((f) => !NEW.has(f.name) || (t === TABLES.events && f.name === "branch") || (t === TABLES.sessions && f.name === "branch")));
+    const old = await Store.open(path.join(tmp, "old-db"));
+    for (const t of [TABLES.messages, TABLES.events, TABLES.sessions]) await old.db.createEmptyTable(t, oldSchema(t));
+    await old.ensureTables();
+    await expect(backfill(old, { ...opts(), dryRun: true })).resolves.toMatchObject({ messagesRecovered: 5 });
+    old.close();
+  });
+
   it("changes nothing on a second run", async () => {
     const r = await backfill(store, opts());
     expect(r).toMatchObject({ messagesRecovered: 0, messagesAttributed: 0, eventsAttributed: 0, sessionsUpdated: 0 });

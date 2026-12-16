@@ -106,6 +106,12 @@ function plain(row: Row): Row {
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
+/** The columns of `cols` the table has (a dry run on an unmigrated store lacks the new ones). */
+async function existing(tbl: { schema(): Promise<{ fields: { name: string }[] }> }, cols: string[]): Promise<string[]> {
+  const have = new Set((await tbl.schema()).fields.map((f) => f.name));
+  return cols.filter((c) => have.has(c));
+}
+
 /** Rewrite whole rows with `patches` applied (read back by id, vectors kept). */
 async function applyPatches(store: Store, table: TableName, patches: Map<string, Row>): Promise<void> {
   const tbl = await store.table(table);
@@ -140,8 +146,9 @@ export async function backfill(store: Store, opts: BackfillOptions): Promise<Bac
 
   const msgTbl = await store.table(TABLES.messages);
   const stored = new Map<string, Row>();
-  for (const r of (await msgTbl.query().select(["id", "session_id", "ts", "branch", "ticket"]).toArray()) as Row[]) {
-    stored.set(String(r.id), r);
+  const msgCols = await existing(msgTbl, ["id", "session_id", "ts", "branch", "ticket"]);
+  for (const r of (await msgTbl.query().select(msgCols).toArray()) as Row[]) {
+    stored.set(String(r.id), { branch: null, ticket: null, ...r });
   }
 
   // 1. read the transcripts: timelines, missing messages, usage
@@ -226,7 +233,7 @@ export async function backfill(store: Store, opts: BackfillOptions): Promise<Bac
   const evTbl = await store.table(TABLES.events);
   const evRows = (await evTbl
     .query()
-    .select(["id", "ts", "session_id", "kind", "repo", "workspace", "branch", "ticket", "step", "repo_id", "refs"])
+    .select(await existing(evTbl, ["id", "ts", "session_id", "kind", "repo", "workspace", "branch", "ticket", "step", "repo_id", "refs"]))
     .toArray()) as Row[];
   const refsById = new Map<string, string>();
   const promptTickets = new Map<string, string[]>();
