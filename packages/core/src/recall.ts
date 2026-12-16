@@ -135,8 +135,9 @@ export async function ticketRecall(
   const prompts = events
     .filter((e) => e.kind === "prompt")
     .map((e) => ({ ts: Number(e.ts), session_id: str(e.session_id), text: scrub(str(json(e.payload).prompt)).slice(0, 2_000) }))
-    .filter((p) => p.text)
-    .slice(-(opts.maxPrompts ?? 50));
+    .filter((p) => p.text);
+  const maxPrompts = opts.maxPrompts ?? 50;
+  prompts.splice(0, Math.max(0, prompts.length - maxPrompts)); // keep the newest
   const fileCounts = new Map<string, number>();
   for (const e of events) {
     if (e.kind !== "file_edit") continue;

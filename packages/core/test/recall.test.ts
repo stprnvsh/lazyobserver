@@ -84,6 +84,11 @@ describe("ticketRecall", () => {
     expect(md).not.toContain(SECRET);
   });
 
+  it("keeps the newest maxPrompts prompts (0 keeps none)", async () => {
+    expect((await ticketRecall(store, "CU-86c1abc2d", { maxPrompts: 0 })).prompts).toEqual([]);
+    expect((await ticketRecall(store, "CU-86c1abc2d", { maxPrompts: 1 })).prompts).toHaveLength(1);
+  });
+
   it("is empty, not an error, for an unknown ticket", async () => {
     const r = await ticketRecall(store, "CU-86c0none0");
     expect(r.sessions).toEqual([]);

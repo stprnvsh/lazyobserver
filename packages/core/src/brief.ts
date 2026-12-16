@@ -8,6 +8,8 @@
  * top active memories, plus a pointer to the MCP tools for deeper recall.
  */
 import { resolveMainRepo } from "./attribution.js";
+import { ticketRecall } from "./recall.js";
+import { currentBranch, ticketFromBranch, ticketFromPath } from "./ticket.js";
 import { normalizeRepoPath } from "./config.js";
 import { DAY_DOC_MAX_AGE_DAYS, isRecentDayDoc } from "./freshness.js";
 import { redactSecrets } from "./redact.js";
@@ -23,6 +25,24 @@ export async function buildSessionStartBrief(
 ): Promise<string> {
   const parts: string[] = [];
   const today = localDate(now);
+
+  // on a ticket branch: what earlier sessions of that ticket did
+  if (repoPath) {
+    const ticket = ticketFromBranch(currentBranch(repoPath, 0)) || ticketFromPath(repoPath);
+    if (ticket) {
+      const r = await ticketRecall(store, ticket, { maxPrompts: 0 });
+      const last = r.sessions[r.sessions.length - 1];
+      if (last) {
+        parts.push(
+          `Ticket ${ticket}: ${r.sessions.length} earlier session(s), last ${localDate(new Date(last.ended_at))}` +
+            (last.summary ? `: ${last.summary.replace(/\s+/g, " ").slice(0, 300)}` : "") +
+            (r.commits.length ? `; commits ${r.commits.slice(-5).join(" ")}` : "") +
+            (r.prs.length ? `; PRs ${r.prs.slice(-3).join(" ")}` : "") +
+            ". More: MCP ticket_recall.",
+        );
+      }
+    }
+  }
 
   // latest day document (yesterday's compiled journal, or today's if present)
   const daily = await store.table(TABLES.dailyMemory);
