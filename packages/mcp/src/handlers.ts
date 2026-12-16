@@ -34,6 +34,27 @@ function esc(v: string): string {
   return v.replace(/'/g, "");
 }
 
+/**
+ * The session calling this server. Claude Code does not set
+ * CLAUDE_SESSION_ID, but it starts the MCP server in the session's cwd: the
+ * newest session of that repo active in the last 10 min is the caller.
+ */
+export async function callerSessionId(store: Store, cwd: string = process.cwd()): Promise<string> {
+  if (process.env.CLAUDE_SESSION_ID) return process.env.CLAUDE_SESSION_ID;
+  const repo = resolveMainRepo(cwd) ?? normalizeRepoPath(cwd);
+  try {
+    const rows = (await (await store.table(TABLES.sessions))
+      .query()
+      .where(`repo = '${repo.replace(/'/g, "''")}' AND ended_at >= ${Date.now() - 10 * 60_000}`)
+      .select(["id", "ended_at"])
+      .toArray()) as { id: string; ended_at: number }[];
+    rows.sort((a, b) => b.ended_at - a.ended_at);
+    return rows[0]?.id ?? "";
+  } catch {
+    return "";
+  }
+}
+
 /** Memories belong to the main repo, also when written from a worktree. */
 function repoKey(p: string): string {
   return resolveMainRepo(p) ?? normalizeRepoPath(p);
@@ -147,9 +168,10 @@ export interface MemorySaveArgs {
 }
 
 export async function memorySave(
-  _ctx: Ctx,
+  ctx: Ctx,
   args: MemorySaveArgs,
 ): Promise<string> {
+  const session = await callerSessionId(ctx.store);
   const id = `mem-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const now = Date.now();
   await queueMemWrite({
@@ -165,7 +187,7 @@ export async function memorySave(
       supersedes: args.supersedes ?? "",
       created_at: now,
       updated_at: now,
-      source_session: process.env.CLAUDE_SESSION_ID ?? "",
+      source_session: session,
     },
   });
   return `Saved memory ${id} (${args.kind}: "${args.title}")${args.supersedes ? `, superseding ${args.supersedes}` : ""}. The daemon commits it within ~2s.`;
@@ -181,10 +203,11 @@ export interface JournalNoteArgs {
 }
 
 export async function journalNote(
-  _ctx: Ctx,
+  ctx: Ctx,
   args: JournalNoteArgs,
 ): Promise<string> {
   const cfg = await loadConfig();
+  const session = await callerSessionId(ctx.store);
   const id = `note-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   await queueMemWrite({
     table: TABLES.dailyMemory,
@@ -197,7 +220,7 @@ export async function journalNote(
       ),
       title: args.title ?? "",
       body: args.text,
-      session_id: process.env.CLAUDE_SESSION_ID ?? "",
+      session_id: session,
       created_at: Date.now(),
     },
   });
