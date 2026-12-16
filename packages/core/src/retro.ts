@@ -75,6 +75,15 @@ function plain(row: Row): Row {
   return out;
 }
 
+function parses(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** A value worth removing everywhere: token-shaped, 12+ chars, a digit and a letter. */
 function propagatable(t: string): boolean {
   return t.length >= 12 && /\d/.test(t) && /[A-Za-z]/.test(t) && !t.includes("REDACTED");
@@ -214,6 +223,15 @@ export async function retroRedact(store: Store, opts: RetroOptions = {}): Promis
       for (const col of cols) {
         const v = row[col];
         if (typeof v !== "string" || v === "") continue;
+        if (name === TABLES.events && col === "payload" && !parses(v)) {
+          // stored broken (the old capture-time redaction): keep its text,
+          // redacted, as one field of a valid document
+          const r = redactSecrets(v);
+          patch[col] = JSON.stringify({ _invalid_json: r.text });
+          res.hits += r.hits;
+          for (const t of removedValues(v, r.text)) result.values.add(t);
+          continue;
+        }
         const r = redactText(v);
         if (r.hits > 0 && r.text !== v) {
           patch[col] = r.text;

@@ -75,6 +75,26 @@ describe("retroRedact on JSON payloads and plain words", () => {
   });
 });
 
+describe("payloads stored as invalid JSON", () => {
+  it("become valid by wrapping their (redacted) text, so every payload parses", async () => {
+    // 1,280 live payloads captured since 11-23 were stored broken by the old
+    // capture-time redaction; their text is kept, as one string field
+    const tbl = await store.table(TABLES.events);
+    const broken = `{"tool_input":{"command":"export PGPASSWORD=\\"${SECRET}\\PGPASSWORD=\\[REDACTED]\\" && x"}}`;
+    await tbl.add([{ ...ev("bad", {}), payload: broken }]);
+    expect(() => JSON.parse(broken)).toThrow();
+    const before = await retroSnapshot(store);
+    expect(before.invalidJson).toBe(1);
+    const r = await retroRedact(store);
+    const [row] = await (await store.table(TABLES.events)).query().where("id = 'bad'").toArray();
+    const parsed = JSON.parse(String(row.payload));
+    expect(parsed._invalid_json).toContain("export PGPASSWORD=");
+    expect(String(row.payload)).not.toContain(SECRET);
+    const v = await verifyRedaction(store, { before, values: r.values, collapsed: r.collapsed });
+    expect(v).toMatchObject({ invalidJsonAfter: 0, countsEqual: true });
+  });
+});
+
 describe("duplicate ids", () => {
   it("are collapsed once and not multiplied by a rewrite", async () => {
     const tbl = await store.table(TABLES.events);
