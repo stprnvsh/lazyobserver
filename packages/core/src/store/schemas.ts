@@ -75,6 +75,11 @@ const eventsSchema = new Schema([
   f64("tokens_in"),
   f64("tokens_out"),
   f64("cost_usd"),
+  // ticket attribution (added 2026-12; older tables gain them via migrate())
+  utf8("ticket"), // CU-<id>
+  utf8("step"), // workflow step (file … complete), when known
+  utf8("repo_id"), // owner/name from the origin remote
+  utf8("refs"), // comma-joined commit:<sha> / pr:<url> found in the event
 ]);
 
 /** Full transcript messages (already chunk-sized; long ones split by seq). */
@@ -88,6 +93,8 @@ const messagesSchema = new Schema([
   utf8("repo"),
   utf8("profile"),
   vectorField(),
+  utf8("branch"),
+  utf8("ticket"),
 ]);
 
 /** Per-session rollup, written at SessionEnd / EOD. */
@@ -106,6 +113,11 @@ const sessionsSchema = new Schema([
   f64("cost_usd"),
   utf8("summary"),
   vectorField(),
+  utf8("ticket"), // the session's latest ticket
+  utf8("tickets"), // every ticket it touched, comma-joined
+  utf8("step"),
+  utf8("repo_id"),
+  utf8("ticket_source"), // tag | branch | path | prompt
 ]);
 
 /** Unified canonical task list (ClickUp + GitHub Issues refs). */

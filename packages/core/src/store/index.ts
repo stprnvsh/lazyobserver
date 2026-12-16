@@ -61,6 +61,31 @@ export class Store {
     }
   }
 
+  /**
+   * Add the columns a table created by an older schema lacks (nullable, so
+   * existing rows read null and old-shape writes keep working). Idempotent;
+   * returns the columns added per table.
+   */
+  async migrate(): Promise<Record<string, string[]>> {
+    const added: Record<string, string[]> = {};
+    const existing = new Set(await this.db.tableNames());
+    for (const name of Object.values(TABLES)) {
+      if (!existing.has(name)) continue;
+      const tbl = await this.db.openTable(name);
+      const have = new Set((await tbl.schema()).fields.map((f) => f.name));
+      const missing = TABLE_SCHEMAS[name].fields.filter((f) => !have.has(f.name));
+      if (missing.length === 0) continue;
+      await tbl.addColumns(
+        missing.map((f) => ({
+          name: f.name,
+          valueSql: String(f.type) === "Float64" ? "CAST(NULL AS DOUBLE)" : "CAST(NULL AS STRING)",
+        })),
+      );
+      added[name] = missing.map((f) => f.name);
+    }
+    return added;
+  }
+
   async table(name: TableName): Promise<lancedb.Table> {
     return this.db.openTable(name);
   }
