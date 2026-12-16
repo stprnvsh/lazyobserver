@@ -10,7 +10,7 @@
  * are dropped: hooks installed before the LAZYOBSERVER_SKIP guard still
  * fire for them.
  */
-import { readdir, readFile, stat, unlink } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -274,6 +274,19 @@ function defaultAttributor(): Promise<Attributor> {
 /** spool files whose rows are queued but not yet durable: name -> mark */
 const inFlight = new WeakMap<Writer, Map<string, number>>();
 
+/** failed attempts per mem file; a file that keeps failing is parked */
+const memFailures = new Map<string, number>();
+const MEM_MAX_ATTEMPTS = 5;
+
+/** Move a spool file that cannot be ingested to $LAZYOBSERVER_HOME/parked/. */
+async function parkSpoolFile(dir: string, file: string, why: unknown): Promise<void> {
+  const parked = path.join(paths.home(), "parked");
+  await mkdir(parked, { recursive: true });
+  await rename(path.join(dir, file), path.join(parked, file)).catch(() => undefined);
+  memFailures.delete(file);
+  console.error(`[spool] parked ${file} -> ${parked}:`, why);
+}
+
 /**
  * One sweep: parse every new spool file and queue its rows, flush (unless
  * `flush: false` — the daemon's timer flushes), then delete the files whose
@@ -303,9 +316,20 @@ export async function processSpoolOnce(
   const memFiles = fresh.filter(isMemFile);
   let memIngested = 0;
   for (const file of memFiles) {
+    let content: string;
+    let write: MemWrite;
     try {
-      const content = await readFile(path.join(dir, file), "utf8");
-      const write = JSON.parse(content) as MemWrite;
+      content = await readFile(path.join(dir, file), "utf8");
+    } catch {
+      continue; // renamed away or unreadable right now — next sweep
+    }
+    try {
+      write = JSON.parse(content) as MemWrite;
+    } catch (err) {
+      await parkSpoolFile(dir, file, err); // never parsable: no retry
+      continue;
+    }
+    try {
       if (write.table === "events" && typeof write.row?.id === "string") {
         // events carry no vector — go through the batched event queue
         const row = redactionOn ? redactRecord(write.row).row : write.row;
@@ -320,8 +344,12 @@ export async function processSpoolOnce(
         await unlink(path.join(dir, file)).catch(() => undefined);
       }
       memIngested++;
-    } catch {
-      /* unreadable or not committed right now — retry next sweep */
+      memFailures.delete(file);
+    } catch (err) {
+      // not committed right now: retry next sweep, park after MEM_MAX_ATTEMPTS
+      const n = (memFailures.get(file) ?? 0) + 1;
+      memFailures.set(file, n);
+      if (n >= MEM_MAX_ATTEMPTS) await parkSpoolFile(dir, file, err);
     }
   }
 
