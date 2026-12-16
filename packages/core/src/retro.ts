@@ -36,19 +36,40 @@ export interface RetroResult {
 /** what splits text into tokens: a scrubbed value is one token of its text */
 const SPLIT = /[\s"'=:,;&<>(){}[\]\\|`]+/;
 
-/** Tokens of `before` that redaction removed: the secret values themselves. */
+/**
+ * Tokens of `before` that redaction removed and that look like secrets
+ * (12+ chars with a digit and a letter, or mixed case), not names such as
+ * prod/plan-files that a broad pattern caught.
+ */
 function removedValues(before: string, after: string): string[] {
   return before
     .split(SPLIT)
-    .filter((t) => t.length >= 12 && !/^[a-z]+$/.test(t) && !t.includes("REDACTED") && !after.includes(t));
+    .filter(
+      (t) =>
+        t.length >= 12 &&
+        ((/\d/.test(t) && /[A-Za-z]/.test(t)) || (/[a-z]/.test(t) && /[A-Z]/.test(t))) &&
+        !t.includes("REDACTED") &&
+        !after.includes(t),
+    );
 }
 
-/** Replace every bare occurrence of a known value (a token of the text). */
+const matchers = new WeakMap<Set<string>, RegExp>();
+
+/**
+ * Replace every occurrence of a known value, also inside a longer token (a
+ * URL path, a trailing period), then re-apply the patterns to what is left.
+ * One alternation regex, longest value first, per value set.
+ */
 function scrubKnown(text: string, values: Set<string>): string {
   if (values.size === 0) return text;
-  let out = text;
-  for (const t of new Set(text.split(SPLIT))) if (values.has(t)) out = out.split(t).join("[REDACTED]");
-  return out;
+  let re = matchers.get(values);
+  if (!re) {
+    const alts = [...values].sort((a, b) => b.length - a.length).map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    re = new RegExp(alts.join("|"), "g");
+    matchers.set(values, re);
+  }
+  const out = text.replace(re, "[REDACTED]");
+  return out === text ? text : redactSecrets(out).text;
 }
 
 const PAGE = 5_000;

@@ -118,6 +118,7 @@ describe("retroRedact", () => {
     // still present in other rows that named them bare (psql ... VALUE)
     await (await store.table(TABLES.messages)).add([
       { id: "bare", session_id: "s3", ts: 5, role: "assistant", seq: 0, content: `connect with ${SECRET} as the password`, repo: "/r", profile: "p", vector: vec(0.2) },
+      { id: "glued", session_id: "s3", ts: 6, role: "assistant", seq: 0, content: `it ends in ${SECRET}. and https://x.example/${SECRET}/y`, repo: "/r", profile: "p", vector: vec(0.2) },
     ]);
     const exp = path.join(dir, "exports");
     mkdirSync(exp, { recursive: true });
@@ -125,6 +126,8 @@ describe("retroRedact", () => {
     const r = await retroRedact(store);
     const bare = (await (await store.table(TABLES.messages)).query().where("id = 'bare'").toArray())[0];
     expect(bare.content).toBe("connect with [REDACTED] as the password");
+    const glued = (await (await store.table(TABLES.messages)).query().where("id = 'glued'").toArray())[0];
+    expect(glued.content).toBe("it ends in [REDACTED]. and https://x.example/[REDACTED]/y");
     expect(r.knownValues).toBeGreaterThan(0);
     expect(retroRedactFiles([exp], r.values)).toEqual({ scanned: 1, changed: 1 });
     expect(readFileSync(path.join(exp, "day.md"), "utf8")).toBe("used [REDACTED] today\n");
