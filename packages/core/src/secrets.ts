@@ -6,7 +6,7 @@
  * file under the lazyobserver home.
  */
 import { execFile } from "node:child_process";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -37,8 +37,10 @@ export async function setSecret(name: string, value: string): Promise<void> {
     const all = await readSecretsFile(file);
     all[name] = value;
     await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, JSON.stringify(all, null, 2), "utf8");
-    await chmod(file, 0o600);
+    // 0600 from creation, then an atomic rename: never readable by others
+    const tmp = `${file}.${process.pid}.tmp`;
+    await writeFile(tmp, JSON.stringify(all, null, 2), { encoding: "utf8", mode: 0o600 });
+    await rename(tmp, file);
     return;
   }
   await run("security", [
