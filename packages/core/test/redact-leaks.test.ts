@@ -90,6 +90,10 @@ describe("redactSecrets never keeps the secret value", () => {
       'password: "${PASSWORD}" and token=$GITHUB_TOKEN',
       "the basic setup works; a token bucket of size 10",
       "run with --token-file ./t.txt",
+      '{"input_tokens":152,"cache_read_tokens":20858150,"max_tokens": 4096}',
+      "aws secretsmanager get-secret-value --secret-id prod/db --query SecretString",
+      "aws secretsmanager list-secrets --max-results 10",
+      "arn:aws:secretsmanager:eu-central-1:123456789012:secret:prod/db-app-AbCdEf",
       "commit 3f2a9c4e1b7d8a6f5e4c3b2a1908f7e6d5c4b3a2 merged",
       "see https://example.com/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/u",
     ]) {

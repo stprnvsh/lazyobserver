@@ -21,10 +21,10 @@ type Replace = (match: string, ...groups: string[]) => string;
 
 /** values that look assigned but are not secrets (types, references, markers) */
 const NOT_A_VALUE =
-  String.raw`(?!(?:string|number|boolean|null|undefined|true|false|none|required|optional|object|unknown|str|int|bool|list|dict|any)\b)(?![$<{]|process\.env|os\.environ|\[REDACTED|\.{0,2}\/|~\/)`;
+  String.raw`(?!(?:string|number|boolean|null|undefined|true|false|none|required|optional|object|unknown|str|int|bool|list|dict|any)\b)(?![$<{-]|process\.env|os\.environ|\[REDACTED|\.{0,2}\/|~\/)(?![\d.]+(?![^\s"'&,;]))`;
 
 /** names that hold a reference to a secret, not the secret (TOKEN_FILE, --token-path) */
-const NAMES_A_REFERENCE = /(?:file|path|dir|type|count|len|length|name|id)$/i;
+const NAMES_A_REFERENCE = /(?:file|path|dir|type|count|len|length|name|id|tokens)$/i;
 
 /** names whose value is a secret: PGPASSWORD, client_secret, x-api-key, SECRET_KEY, AccountKey */
 const SECRET_NAME =
@@ -75,7 +75,7 @@ const PATTERNS: [RegExp, Replace][] = [
   ],
   // command-line flags: --password x, --client-secret=x, --token "x"
   [
-    new RegExp(String.raw`(--?${SECRET_NAME})(=|\s+)(["']?)${NOT_A_VALUE}[^\s"']{4,}`, "gi"),
+    new RegExp(String.raw`(?<![^\s"'=])(--?${SECRET_NAME})(=|\s+)(["']?)${NOT_A_VALUE}[^\s"']{4,}`, "gi"),
     (m, flag, sep, quote) =>
       NAMES_A_REFERENCE.test(flag) ? m : `${flag}${sep}${quote}[REDACTED]`,
   ],
@@ -88,7 +88,7 @@ const PATTERNS: [RegExp, Replace][] = [
   // key/value assignments, env-style names included (PGPASSWORD=..., DB_SECRET: "...",
   // SECRET_KEY = '...', "client_secret": "...", AccountKey=...)
   [
-    new RegExp(String.raw`\b(${SECRET_NAME})(["']?\s*[=:]\s*["']?)${NOT_A_VALUE}[^\s"'&,;]{6,}`, "gi"),
+    new RegExp(String.raw`(?<![:/])\b(${SECRET_NAME})(["']?\s*[=:]\s*["']?)${NOT_A_VALUE}[^\s"'&,;]{6,}`, "gi"),
     (m, name, sep) => (NAMES_A_REFERENCE.test(name) ? m : `${name}${sep}[REDACTED]`),
   ],
 ];
