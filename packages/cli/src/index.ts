@@ -19,6 +19,7 @@ import { profileCommand } from "./commands/profile.js";
 import { redactCommand, redactionCommand } from "./commands/redaction.js";
 import { reportCommand, webCommand } from "./commands/report.js";
 import { statusCommand } from "./commands/status.js";
+import { tagCommand } from "./commands/tag.js";
 import { connectCommand, tasksCommand, workCommand } from "./commands/tasks.js";
 import { workspaceCommand } from "./commands/workspace.js";
 import { fail } from "./ui.js";
@@ -100,6 +101,7 @@ program.addCommand(workCommand());
 program.addCommand(redactionCommand());
 program.addCommand(redactCommand());
 program.addCommand(migrateCommand());
+program.addCommand(tagCommand());
 
 program.parseAsync().catch((err: unknown) => {
   fail((err as Error).message);
