@@ -372,7 +372,7 @@ export async function backfill(store: Store, opts: BackfillOptions): Promise<Bac
   await applyPatches(store, TABLES.events, evPatches);
   await applyPatches(store, TABLES.sessions, sesPatches);
   for (const t of [TABLES.messages, TABLES.events, TABLES.sessions]) {
-    await (await store.table(t)).optimize({ cleanupOlderThan: new Date(Date.now() + 60_000) }) // only the current version stays;
+    await (await store.table(t)).optimize({ cleanupOlderThan: new Date(Date.now() + 60_000) }); // only the current version stays
   }
   return result;
 }
