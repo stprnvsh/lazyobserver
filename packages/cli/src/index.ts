@@ -14,6 +14,7 @@ import { eodCommand } from "./commands/eod.js";
 import { importClaudeMemory } from "./commands/importcmd.js";
 import { initCommand } from "./commands/init.js";
 import { mcpCommand } from "./commands/mcp.js";
+import { migrateCommand } from "./commands/migrate.js";
 import { profileCommand } from "./commands/profile.js";
 import { redactCommand, redactionCommand } from "./commands/redaction.js";
 import { reportCommand, webCommand } from "./commands/report.js";
@@ -98,6 +99,7 @@ program.addCommand(tasksCommand());
 program.addCommand(workCommand());
 program.addCommand(redactionCommand());
 program.addCommand(redactCommand());
+program.addCommand(migrateCommand());
 
 program.parseAsync().catch((err: unknown) => {
   fail((err as Error).message);

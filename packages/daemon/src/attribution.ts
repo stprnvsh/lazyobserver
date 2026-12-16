@@ -96,11 +96,19 @@ export class Attributor {
     }
   }
 
-  resolve(cfg: Config, at: { sessionId: string; cwd?: string; branch?: string }): Attribution {
+  /**
+   * `gitBranch: false` (the backfill) never asks git for the branch: what is
+   * checked out today says nothing about a line from last month.
+   */
+  resolve(
+    cfg: Config,
+    at: { sessionId: string; cwd?: string; branch?: string },
+    opts: { gitBranch?: boolean } = {},
+  ): Attribution {
     const cwd = at.cwd ?? "";
     const { repo, workspace } = cwd ? attributePath(cfg, cwd) : { repo: "", workspace: "" };
     const inGit = cwd ? resolveMainRepo(cwd) !== null : false;
-    const branch = at.branch || (inGit ? currentBranch(cwd) : "");
+    const branch = at.branch || (inGit && opts.gitBranch !== false ? currentBranch(cwd) : "");
     const tag = this.tags.get(at.sessionId);
     let ticket = "";
     let ticket_source: Attribution["ticket_source"] = "";

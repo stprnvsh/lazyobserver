@@ -22,6 +22,16 @@
       "types": "./dist/memwrite.d.ts",
       "import": "./dist/memwrite.js",
       "default": "./dist/memwrite.js"
+    },
+    "./backfill": {
+      "types": "./dist/backfill.d.ts",
+      "import": "./dist/backfill.js",
+      "default": "./dist/backfill.js"
+    },
+    "./embed": {
+      "types": "./dist/ingest/embed.d.ts",
+      "import": "./dist/ingest/embed.js",
+      "default": "./dist/ingest/embed.js"
     }
   },
   "scripts": {
