@@ -115,6 +115,7 @@ export {
   buildCuratePrompt,
   curateMaterial,
   NOTE_KINDS,
+  notesFolder,
   offlineNotes,
   parseNotes,
   renderNote,

@@ -80,6 +80,8 @@ export const SettingsSchema = z.object({
       dimensions: z.number().int().positive(),
     })
     .default({ model: "Xenova/all-MiniLM-L6-v2", dimensions: 384 }),
+  /** the one folder the MCP curate_ticket tool may write notes under */
+  knowledgeRoot: z.string().optional(),
 });
 
 export const ConfigSchema = z.object({

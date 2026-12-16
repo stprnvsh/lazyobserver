@@ -87,10 +87,10 @@ describe("workflow MCP tools", () => {
     const m = await call("curate_ticket", { ticket: "CU-86c1abc2d" });
     expect(m.text).toContain("story_status");
     expect(m.text).toContain("stream the export");
-    const out = path.join(tmp, "inbox");
+    const out = path.join(tmp, "exports", "knowledge", "inbox"); // under the notes root
     const w = await call("curate_ticket", {
       ticket: "CU-86c1abc2d",
-      out,
+      out: "inbox",
       notes: [{ kind: "fact", title: "Exports stream", body: "via StreamingHttpResponse", targets: ["plan-backend-endpoints"], evidence: { sessions: ["sess-000"], commits: ["3f2a9c4"] } }],
     });
     expect(w.text).toContain("1 note(s) written");

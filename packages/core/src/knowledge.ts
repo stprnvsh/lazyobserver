@@ -205,3 +205,18 @@ export function offlineNotes(m: CurateMaterial): KnowledgeNote[] {
     m,
   );
 }
+
+/**
+ * Where an agent (the MCP tool) may write notes: `out` relative to the root
+ * (default `inbox`), never with "..", never outside the root. Returns the
+ * folder, or null when `out` is refused.
+ */
+export function notesFolder(root: string, out?: string): string | null {
+  const want = out ?? "inbox";
+  if (want.split(/[\\/]+/).includes("..")) return null;
+  const base = path.resolve(root);
+  const target = path.isAbsolute(want) ? path.resolve(want) : path.resolve(base, want);
+  const rel = path.relative(base, target);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  return target;
+}

@@ -23,7 +23,9 @@ import {
   curateMaterial,
   decisionsRegister,
   Embedder,
+  loadConfig,
   NOTE_KINDS,
+  notesFolder,
   paths,
   redactSecrets,
   renderTicketRecall,
@@ -173,15 +175,21 @@ export function createServer(ctx: Ctx): McpServer {
           }),
         )
         .optional(),
-      out: z.string().optional().describe("folder for the notes (default ~/.lazyobserver/exports/knowledge/inbox)"),
+      out: z
+        .string()
+        .optional()
+        .describe("folder under the notes root (default inbox); the root is ~/.lazyobserver/exports/knowledge or settings.knowledgeRoot; other paths are refused"),
     },
     async (args) => {
       const t = ticketOf(args.ticket);
       if (!t) return error(`not a ticket id: "${args.ticket}" (expected CU-<id>)`);
       const material = await curateMaterial(ctx.store, t, { budget: 30_000 });
       if (!args.notes) return text(buildCuratePrompt(material));
+      const cfg = await loadConfig();
+      const root = cfg.settings.knowledgeRoot ?? path.join(paths.exports(), "knowledge");
+      const out = notesFolder(root, args.out);
+      if (!out) return error(`refused: notes are written only under ${root} (no "..", no other path)`);
       const notes = validateNotes(args.notes, material);
-      const out = args.out ?? path.join(paths.exports(), "knowledge", "inbox");
       const files = writeNotes(notes, t, out);
       return text(`${files.length} note(s) written (${args.notes.length - notes.length} rejected):\n${files.join("\n")}`);
     },
