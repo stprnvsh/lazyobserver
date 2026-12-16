@@ -98,3 +98,16 @@ export {
   type RecallSession,
   type TicketRecall,
 } from "./recall.js";
+export {
+  buildCuratePrompt,
+  curateMaterial,
+  NOTE_KINDS,
+  offlineNotes,
+  parseNotes,
+  renderNote,
+  validateNotes,
+  writeNotes,
+  type CurateMaterial,
+  type KnowledgeNote,
+  type NoteKind,
+} from "./knowledge.js";
