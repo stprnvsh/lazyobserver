@@ -129,12 +129,12 @@ export function currentBranch(cwd: string, ttlMs = 5_000, now: number = Date.now
   if (hit && now - hit.at < ttlMs) return hit.branch;
   let branch = "";
   try {
-    branch = execFileSync("git", ["-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], {
+    // symbolic-ref also works on a branch with no commits yet; detached HEAD fails
+    branch = execFileSync("git", ["-C", cwd, "symbolic-ref", "--short", "-q", "HEAD"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 5_000,
     }).trim();
-    if (branch === "HEAD") branch = "";
   } catch {
     /* not a repo */
   }
