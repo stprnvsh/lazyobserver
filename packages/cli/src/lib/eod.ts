@@ -20,6 +20,7 @@ import path from "node:path";
 import {
   cleanNarrative,
   distillWorkDir,
+  parseRefs,
   isSelfCaptureSession,
   localDate,
   paths,
@@ -40,15 +41,22 @@ export interface DayMaterial {
   date: string;
   sessions: {
     id: string;
+    /** first 8 chars: how the narrative and the distiller name the session */
+    key: string;
     repo: string;
     workspace: string;
     branch: string;
+    ticket: string;
+    tickets: string;
     surface: string;
     model: string;
+    /** active minutes that day: 5-minute slices with an event or message */
     minutes: number;
     tokens_in: number;
     tokens_out: number;
   }[];
+  /** ticket -> the day's commits and PRs attributed to it */
+  refs: Record<string, { commits: string[]; prs: string[] }>;
   eventStats: Record<string, number>; // kind -> count
   filesEdited: string[];
   commands: string[];
@@ -60,6 +68,8 @@ export interface DayMaterial {
 const NARRATIVE_BUDGET = 60_000;
 /** Per-chunk cap, so one pasted log cannot eat the budget. */
 const CHUNK_CAP = 700;
+/** Activity slice: a session is active for a slice with any event or message. */
+const SLICE_MS = 5 * 60_000;
 
 /** Rows from lazyobserver's own runs (the distiller) are not day material. */
 const notOwn = (r: Record<string, unknown>): boolean =>
@@ -86,15 +96,15 @@ export async function gatherDayMaterial(
       .toArray()) as Record<string, unknown>[]
   ).filter(notOwn).map((s) => ({
     id: String(s.id),
+    key: String(s.id).slice(0, 8),
     repo: String(s.repo ?? ""),
     workspace: String(s.workspace ?? ""),
     branch: String(s.branch ?? ""),
+    ticket: String(s.ticket ?? ""),
+    tickets: String(s.tickets ?? ""),
     surface: String(s.surface ?? ""),
     model: String(s.model ?? ""),
-    minutes: Math.max(
-      0,
-      Math.round((Number(s.ended_at) - Number(s.started_at)) / 60_000),
-    ),
+    minutes: 0, // from activity below
     tokens_in: Number(s.tokens_in ?? 0),
     tokens_out: Number(s.tokens_out ?? 0),
   }));
@@ -109,7 +119,22 @@ export async function gatherDayMaterial(
   const eventStats: Record<string, number> = {};
   const filesEdited = new Set<string>();
   const commands: string[] = [];
+  const slices = new Map<string, Set<number>>();
+  const active = (session: unknown, ts: unknown): void => {
+    const set = slices.get(String(session)) ?? new Set<number>();
+    set.add(Math.floor(Number(ts) / SLICE_MS));
+    slices.set(String(session), set);
+  };
+  const refs: DayMaterial["refs"] = {};
   for (const e of events) {
+    active(e.session_id, e.ts);
+    const r = parseRefs(String(e.refs ?? ""));
+    const t = String(e.ticket ?? "");
+    if (t && (r.commits.length || r.prs.length)) {
+      const x = (refs[t] ??= { commits: [], prs: [] });
+      for (const c of r.commits) if (!x.commits.includes(c)) x.commits.push(c);
+      for (const p of r.prs) if (!x.prs.includes(p)) x.prs.push(p);
+    }
     const kind = String(e.kind);
     eventStats[kind] = (eventStats[kind] ?? 0) + 1;
     try {
@@ -139,6 +164,8 @@ export async function gatherDayMaterial(
     .where(`ts >= ${from} AND ts <= ${to} AND role != 'thinking'`)
     .select(["session_id", "ts", "role", "content", "repo"])
     .toArray()) as Record<string, unknown>[];
+  for (const m of messages) active(m.session_id, m.ts);
+  for (const s of sessions) s.minutes = (slices.get(s.id)?.size ?? 0) * (SLICE_MS / 60_000);
   const narrative = sampleNarrative(
     cleanNarrative(
       messages.filter(notOwn).map((m) => ({
@@ -154,6 +181,7 @@ export async function gatherDayMaterial(
   return {
     date,
     sessions,
+    refs,
     eventStats,
     filesEdited: [...filesEdited].slice(0, 120),
     commands,
@@ -183,7 +211,11 @@ export interface Distillation {
     proposed_by: string;
     decided_by: string;
     repo?: string;
+    /** 8-char keys of the sessions the decision was taken in */
+    sessions?: string[];
   }[];
+  /** one or two sentences per session, keyed by its 8-char key */
+  session_summaries: { session: string; summary: string }[];
 }
 
 /** Local HH:MM. */
@@ -196,9 +228,10 @@ Analyse the day's material below and return ONLY a JSON object (no markdown fenc
 {
   "day_doc": {"title": "...", "body": "markdown: what was worked on, what was discussed, the thought process, what the USER contributed vs what the AGENT did, open threads"},
   "memory_upserts": [{"kind": "decision|feature|gotcha|runbook|reference|preference", "title": "...", "body": "durable knowledge about the CODEBASE worth remembering long-term", "repo": "/abs/path/if/known"}],
-  "decisions": [{"context": "...", "options": ["..."], "choice": "...", "rationale": "...", "proposed_by": "user|agent", "decided_by": "user|agent", "repo": "/abs/path/if/known"}]
+  "decisions": [{"context": "...", "options": ["..."], "choice": "...", "rationale": "...", "proposed_by": "user|agent", "decided_by": "user|agent", "repo": "/abs/path/if/known", "sessions": ["8-char session key"]}],
+  "session_summaries": [{"session": "8-char session key", "summary": "one or two sentences: what this session did and where it ended"}]
 }
-Rules: memory_upserts must be DURABLE codebase knowledge (architecture, gotchas, how things work) — not activity logs. The day_doc IS the activity narrative. Extract real decisions with their why. Be faithful to the material; do not invent. Empty arrays are fine.
+Rules: memory_upserts must be DURABLE codebase knowledge (architecture, gotchas, how things work) — not activity logs. The day_doc IS the activity narrative. Extract real decisions with their why, and name the session keys they were taken in. Write a summary for every session with real work. Be faithful to the material; do not invent. Empty arrays are fine.
 
 MATERIAL (${material.date}):
 sessions: ${JSON.stringify(material.sessions)}
@@ -263,6 +296,9 @@ export function parseDistillation(raw: string): Distillation {
     },
     memory_upserts: Array.isArray(d.memory_upserts) ? d.memory_upserts : [],
     decisions: Array.isArray(d.decisions) ? d.decisions : [],
+    session_summaries: Array.isArray(d.session_summaries)
+      ? d.session_summaries.filter((x) => x && typeof x.session === "string" && typeof x.summary === "string")
+      : [],
   };
 }
 
@@ -295,6 +331,7 @@ export function offlineDistillation(material: DayMaterial): Distillation {
     },
     memory_upserts: [],
     decisions: [],
+    session_summaries: [],
   };
 }
 
@@ -330,7 +367,12 @@ export async function applyDistillation(
   d: Distillation,
   date: string,
   workspaces: string[],
+  material?: Pick<DayMaterial, "sessions" | "refs">,
 ): Promise<ApplyResult> {
+  // 8-char keys -> full session ids and their tickets
+  const byKey = new Map((material?.sessions ?? []).map((s) => [s.key, s]));
+  const sessionsOf = (keys: string[] | undefined) =>
+    (keys ?? []).map((k) => byKey.get(String(k).slice(0, 8))).filter((s): s is NonNullable<typeof s> => !!s);
   const now = Date.now();
   const dayDocId = `day-${date}`;
   await queueMemWrite({
@@ -373,12 +415,20 @@ export async function applyDistillation(
   for (const dec of d.decisions) {
     const id = eodRecordId("dec", date, "decision", dec.context);
     decisionIds.push(id);
+    const sessions = sessionsOf(dec.sessions);
+    const tickets = [...new Set(sessions.flatMap((s) => (s.tickets || s.ticket).split(",")).filter(Boolean))];
+    const links = {
+      sessions: sessions.map((s) => s.id),
+      tickets,
+      commits: [...new Set(tickets.flatMap((t) => material?.refs[t]?.commits ?? []))],
+      prs: [...new Set(tickets.flatMap((t) => material?.refs[t]?.prs ?? []))],
+    };
     await queueMemWrite({
       table: TABLES.decisions,
       row: {
         id,
         date,
-        session_id: "",
+        session_id: sessions[0]?.id ?? "",
         repo: dec.repo ?? "",
         context: dec.context,
         options: JSON.stringify(dec.options ?? []),
@@ -386,9 +436,15 @@ export async function applyDistillation(
         rationale: dec.rationale,
         proposed_by: dec.proposed_by || "user",
         decided_by: dec.decided_by || "user",
-        links: "{}",
+        links: JSON.stringify(links),
       },
     });
+  }
+
+  for (const s of d.session_summaries ?? []) {
+    const session = byKey.get(s.session.slice(0, 8));
+    if (!session || !s.summary.trim()) continue;
+    await queueMemWrite({ table: TABLES.sessions, row: { id: session.id, summary: s.summary.trim() } });
   }
 
   return { dayDocId, memoryIds, decisionIds };

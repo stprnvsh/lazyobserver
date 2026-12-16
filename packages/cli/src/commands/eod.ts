@@ -126,6 +126,7 @@ export async function eodCommand(opts: EodOptions): Promise<void> {
     distillation,
     date,
     workspaces.length ? workspaces : cfg.currentWorkspace ? [cfg.currentWorkspace] : [],
+    material,
   );
   ok(
     `queued: ${applied.dayDocId} + ${applied.memoryIds.length} memories + ${applied.decisionIds.length} decisions`,

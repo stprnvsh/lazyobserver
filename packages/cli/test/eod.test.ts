@@ -159,7 +159,8 @@ describe("gatherDayMaterial", () => {
   it("collects exactly the day's material, ordered narrative included", async () => {
     const m = await gatherDayMaterial(store, DAY);
     expect(m.sessions.map((s) => s.id)).toEqual(["s-1"]);
-    expect(m.sessions[0].minutes).toBe(45);
+    // active 5-minute slices that day, not ended_at - started_at (eod-links.test)
+    expect(m.sessions[0].minutes).toBe(5);
     expect(m.eventStats).toMatchObject({ file_edit: 1, prompt: 1 });
     expect(m.filesEdited).toContain("/r/django/app.py");
     expect(m.narrative.map((n) => n.role)).toEqual(["user", "assistant"]);

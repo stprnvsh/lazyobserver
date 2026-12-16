@@ -161,7 +161,8 @@ describe("assembleReport", () => {
     const r = await assembleReport(store, DAY);
     expect(r.totals).toMatchObject({
       sessions: 1,
-      minutes: 60,
+      // active 5-minute slices that day (two events 10 min apart), not the 60-min span
+      minutes: 10,
       tokensIn: 5000,
       tokensOut: 2000,
       userPrompts: 1,
@@ -190,7 +191,7 @@ describe("renderers", () => {
     const md = renderMarkdown(await assembleReport(store, DAY));
     for (const needle of [
       "# Daily report — 2026-07-10",
-      "**Sessions:** 1 (60 min)",
+      "**Sessions:** 1 (10 min)",
       "Completed today (1)",
       "✅ z9: Ship reports (PR: https://github.com/o/r/pull/9)",
       "Worked on today (1)",
@@ -208,7 +209,7 @@ describe("renderers", () => {
 
   it("html embeds the key numbers", async () => {
     const html = renderHtml(await assembleReport(store, DAY));
-    expect(html).toContain("<b>1</b><span>sessions (60m)</span>");
+    expect(html).toContain("<b>1</b><span>sessions (10m)</span>");
     expect(html).toContain("50%");
   });
 });
