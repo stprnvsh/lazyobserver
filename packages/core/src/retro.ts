@@ -19,7 +19,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { redactSecrets, redactText } from "./redact.js";
+import { PATH_KEYS, redactSecrets, redactText } from "./redact.js";
 import type { Store } from "./store/index.js";
 import { FTS_COLUMNS, TABLES, type TableName } from "./store/schemas.js";
 
@@ -57,8 +57,6 @@ type Row = Record<string, unknown>;
 const PAGE = 5_000;
 /** columns whose text is content (bare values are removed there only) */
 const CONTENT_COLS = new Set(["content", "payload", "title", "body", "summary", "context", "choice", "rationale", "options", "description", "text"]);
-/** JSON fields that hold paths: never rewritten */
-const PATH_KEYS = new Set(["file_path", "notebook_path", "path", "cwd", "transcript_path", "agent_transcript_path", "scratchpad_dir"]);
 const TOKEN = /[A-Za-z0-9._~+/-]{12,}/g; // "=" splits NAME=VALUE (base64 padding is dropped)
 
 const quote = (s: string): string => `'${s.replace(/'/g, "''")}'`;
@@ -95,21 +93,15 @@ function propagatable(t: string): boolean {
 }
 
 /**
- * Tokens that name something (ids, repos, branches, path parts): a value a
- * pattern removed somewhere is not propagated when it is also one of these.
- * On a live clone a session UUID caught by an assignment pattern was then
- * removed from 74k messages and every path that named it.
+ * Strings that name something: ids, repos, branches, paths, JSON keys. A
+ * value a pattern removed somewhere is not propagated when it occurs inside
+ * one of these (a session UUID caught once by an assignment pattern was then
+ * removed from 74k messages; path fragments such as "wt/lzo-1216-data" were
+ * removed from commands that cd'ed there).
  */
-const PART = /[A-Za-z0-9._~+-]{12,}/g; // a path's folder and file names
-
-function addTokens(v: string, acc: Set<string>): void {
-  for (const t of v.match(TOKEN) ?? []) acc.add(t);
-  for (const t of v.match(PART) ?? []) acc.add(t);
-}
-
 function collectIdentifiers(col: string, v: string, acc: Set<string>): void {
   if (!CONTENT_COLS.has(col)) {
-    addTokens(v, acc);
+    acc.add(v);
     return;
   }
   const t0 = v.trimStart();
@@ -122,11 +114,23 @@ function collectIdentifiers(col: string, v: string, acc: Set<string>): void {
   }
   const walk = (x: unknown, k = ""): void => {
     if (typeof x === "string") {
-      if (PATH_KEYS.has(k)) addTokens(x, acc);
+      if (PATH_KEYS.has(k)) acc.add(x);
     } else if (Array.isArray(x)) x.forEach((y) => walk(y, k));
-    else if (x && typeof x === "object") for (const [kk, y] of Object.entries(x)) walk(y, kk);
+    else if (x && typeof x === "object") {
+      for (const [kk, y] of Object.entries(x)) {
+        acc.add(kk);
+        walk(y, kk);
+      }
+    }
   };
   walk(parsed);
+}
+
+/** Drop the values that occur inside any identifier string. */
+function withoutIdentifiers(values: Set<string>, identifiers: Set<string>): void {
+  if (values.size === 0) return;
+  const all = [...identifiers].join("\n");
+  for (const v of [...values]) if (all.includes(v)) values.delete(v);
 }
 
 /** Tokens of `before` that redaction removed (fewer of them in `after`; a path may keep one). */
@@ -286,7 +290,7 @@ export async function retroRedact(store: Store, opts: RetroOptions = {}): Promis
       if (Object.keys(patch).length > 0) tableChanges.set(String(row.id), patch);
     });
   }
-  for (const t of identifiers) result.values.delete(t);
+  withoutIdentifiers(result.values, identifiers);
   result.knownValues = result.values.size;
 
   // pass 2: the values where they appear bare (content columns only)
@@ -560,7 +564,15 @@ export async function verifyAgainstClone(live: Store, clone: Store): Promise<Clo
       }
     });
   }
-  for (const t of identifiers) values.delete(t);
+  // the live store's identifiers too (rows added since the clone)
+  for (const name of await live.tableNames()) {
+    const cols = await textColumns(live, name);
+    await scanTable(live, name, cols, (row) => {
+      collectIdentifiers("session_id", String(row.id), identifiers);
+      for (const col of cols) if (typeof row[col] === "string" && row[col]) collectIdentifiers(col, row[col] as string, identifiers);
+    });
+  }
+  withoutIdentifiers(values, identifiers);
   const left = new Set<string>();
   if (values.size) {
     const re = matcher(values);

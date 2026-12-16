@@ -62,6 +62,14 @@ describe("more key shapes", () => {
 });
 
 describe("redactText", () => {
+  it("never rewrites path fields (paths must stay unchanged)", () => {
+    const doc = JSON.stringify({ tool_input: { file_path: "/Users/a/Mail/jane.doe@example-corp.com/notes.md", command: "cat jane.doe@example-corp.com" }, cwd: "/w/password=abcdefgh/x" });
+    const out = JSON.parse(redactText(doc).text);
+    expect(out.tool_input.file_path).toBe("/Users/a/Mail/jane.doe@example-corp.com/notes.md");
+    expect(out.cwd).toBe("/w/password=abcdefgh/x");
+    expect(out.tool_input.command).toBe("cat [REDACTED:email]");
+  });
+
   it("redacts a JSON document field by field and keeps it valid", () => {
     const doc = JSON.stringify({ a: `token=${fake(20)}\\"x`, list: [`Bearer ${fake(30)}`], n: 3 });
     const out = redactText(doc);

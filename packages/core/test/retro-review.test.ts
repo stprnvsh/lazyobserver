@@ -97,6 +97,22 @@ describe("identifiers are never propagated", () => {
   });
 });
 
+describe("path fragments are never propagated", () => {
+  it("leaves a value alone that is part of a path or a repo anywhere", async () => {
+    // on a live clone 786 values were propagated, many of them path
+    // fragments (\"wt/lzo-1216-data\") that also sat inside cwd and repo
+    const frag = "wt/lzo-1216-data";
+    await (await store.table(TABLES.events)).add([
+      ev("f1", { cmd: `secret=${frag}` }),
+      ev("f2", { cmd: `cd ~/${frag} && ls`, cwd: `/Users/a/${frag}` }),
+    ]);
+    const r = await retroRedact(store);
+    expect([...r.values]).toEqual([]);
+    const f2 = JSON.parse(String((await rows(TABLES.events)).find((e) => e.id === "f2")!.payload));
+    expect(f2.cmd).toBe(`cd ~/${frag} && ls`);
+  });
+});
+
 describe("payloads stored as invalid JSON", () => {
   it("become valid by wrapping their (redacted) text, so every payload parses", async () => {
     // 1,280 live payloads captured since 11-23 were stored broken by the old

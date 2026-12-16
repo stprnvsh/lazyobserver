@@ -126,16 +126,20 @@ export function redactSecrets(text: string): RedactionResult {
   return { text: out, hits };
 }
 
-/** Every string inside a parsed JSON value, redacted; counts hits. */
-function redactJsonValue(v: unknown, acc: { hits: number }): unknown {
+/** JSON fields that hold paths: never rewritten, so paths stay comparable and usable. */
+export const PATH_KEYS = new Set(["file_path", "notebook_path", "path", "cwd", "transcript_path", "agent_transcript_path", "scratchpad_dir"]);
+
+/** Every string inside a parsed JSON value, redacted (path fields kept); counts hits. */
+function redactJsonValue(v: unknown, acc: { hits: number }, key = ""): unknown {
   if (typeof v === "string") {
+    if (PATH_KEYS.has(key)) return v;
     const r = redactSecrets(v);
     acc.hits += r.hits;
     return r.text;
   }
-  if (Array.isArray(v)) return v.map((x) => redactJsonValue(x, acc));
+  if (Array.isArray(v)) return v.map((x) => redactJsonValue(x, acc, key));
   if (v && typeof v === "object") {
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactJsonValue(x, acc)]));
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactJsonValue(x, acc, k)]));
   }
   return v;
 }
