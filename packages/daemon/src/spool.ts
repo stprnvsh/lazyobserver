@@ -330,7 +330,12 @@ export async function processSpoolOnce(
       continue;
     }
     try {
-      if (write.table === "events" && typeof write.row?.id === "string") {
+      if (write.table === "sessions" && typeof write.row?.id === "string") {
+        const summary = String(write.row.summary ?? "");
+        await writer.setSessionSummary(write.row.id, redactionOn ? redactSecrets(summary).text : summary);
+        writer.touchSession({ id: write.row.id });
+        waiting.set(file, writer.mark());
+      } else if (write.table === "events" && typeof write.row?.id === "string") {
         // events carry no vector — go through the batched event queue
         const row = redactionOn ? redactRecord(write.row).row : write.row;
         writer.queueEvent(row as unknown as EventRow);

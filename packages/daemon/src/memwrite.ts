@@ -22,7 +22,9 @@ export type MemTable =
   | typeof TABLES.decisions
   | typeof TABLES.tasks
   | typeof TABLES.events
-  | typeof TABLES.messages;
+  | typeof TABLES.messages
+  /** row {id, summary}: sets a session's summary (eod) */
+  | typeof TABLES.sessions;
 
 export interface MemWrite {
   table: MemTable;

@@ -115,6 +115,9 @@ interface SessionState {
   /** merged with the stored row and ledger (after a restart) */
   seeded: boolean;
   lastTouch: number;
+  /** the eod's summary of the session, and its embedding */
+  summary: string;
+  summaryVector: number[] | null;
 }
 
 const SESSION_IDLE_MS = 6 * 3_600_000;
@@ -266,6 +269,8 @@ export class Writer {
         loose: { in: 0, out: 0, usd: 0 },
         seeded: false,
         lastTouch: this.now(),
+        summary: "",
+        summaryVector: null,
       };
       this.sessions.set(patch.id, st);
     }
@@ -288,6 +293,16 @@ export class Writer {
     const dirty = this.dirtySessions.get(patch.id);
     if (dirty) dirty.last = seq;
     else this.dirtySessions.set(patch.id, { first: seq, last: seq });
+  }
+
+  /** Set a session's summary (from eod); embedded now, committed with the session. */
+  async setSessionSummary(id: string, summary: string): Promise<void> {
+    if (this.isPaused) throw new Error("writes paused (low disk)");
+    const [vector] = await this.embed([summary || id]);
+    this.touchSession({ id });
+    const st = this.sessions.get(id)!;
+    st.summary = summary;
+    st.summaryVector = vector;
   }
 
   /** Count a message's usage once (largest report wins) and queue its ledger row. */
@@ -335,6 +350,11 @@ export class Writer {
     }
     for (const t of String(stored.tickets ?? "").split(",").filter(Boolean)) {
       if (!st.tickets.includes(t)) st.tickets.unshift(t);
+    }
+    if (!st.summary && typeof stored.summary === "string" && stored.summary) {
+      st.summary = stored.summary;
+      const v = stored.vector as ArrayLike<number> | undefined;
+      st.summaryVector = v ? Array.from(v) : null;
     }
     for (const e of ledger) {
       const id = String(e.id);
@@ -440,8 +460,8 @@ export class Writer {
         ...st.agg,
         ...this.totals(st),
         tickets: st.tickets.join(","),
-        summary: "",
-        vector: new Array(384).fill(0),
+        summary: st.summary,
+        vector: st.summaryVector ?? new Array(384).fill(0),
       };
     });
     if (await this.commit(TABLES.sessions, sessions)) {
