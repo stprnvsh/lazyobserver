@@ -84,9 +84,49 @@ function parses(text: string): boolean {
   }
 }
 
-/** A value worth removing everywhere: token-shaped, 12+ chars, a digit and a letter. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * A value worth removing everywhere: token-shaped, 12+ chars, a digit and a
+ * letter, and not an id: never a UUID or a hex string (session ids, hashes).
+ */
 function propagatable(t: string): boolean {
-  return t.length >= 12 && /\d/.test(t) && /[A-Za-z]/.test(t) && !t.includes("REDACTED");
+  return t.length >= 12 && /\d/.test(t) && /[A-Za-z]/.test(t) && !t.includes("REDACTED") && !UUID.test(t) && !/^[0-9a-f]+$/i.test(t);
+}
+
+/**
+ * Tokens that name something (ids, repos, branches, path parts): a value a
+ * pattern removed somewhere is not propagated when it is also one of these.
+ * On a live clone a session UUID caught by an assignment pattern was then
+ * removed from 74k messages and every path that named it.
+ */
+const PART = /[A-Za-z0-9._~+-]{12,}/g; // a path's folder and file names
+
+function addTokens(v: string, acc: Set<string>): void {
+  for (const t of v.match(TOKEN) ?? []) acc.add(t);
+  for (const t of v.match(PART) ?? []) acc.add(t);
+}
+
+function collectIdentifiers(col: string, v: string, acc: Set<string>): void {
+  if (!CONTENT_COLS.has(col)) {
+    addTokens(v, acc);
+    return;
+  }
+  const t0 = v.trimStart();
+  if (!(t0.startsWith("{") || t0.startsWith("["))) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(v);
+  } catch {
+    return;
+  }
+  const walk = (x: unknown, k = ""): void => {
+    if (typeof x === "string") {
+      if (PATH_KEYS.has(k)) addTokens(x, acc);
+    } else if (Array.isArray(x)) x.forEach((y) => walk(y, k));
+    else if (x && typeof x === "object") for (const [kk, y] of Object.entries(x)) walk(y, kk);
+  };
+  walk(parsed);
 }
 
 /** Tokens of `before` that redaction removed (fewer of them in `after`; a path may keep one). */
@@ -195,6 +235,7 @@ export async function retroRedact(store: Store, opts: RetroOptions = {}): Promis
   for (const [t, n] of Object.entries(result.collapsed)) opts.log?.(`${t}: ${n} duplicate row(s) collapsed`);
 
   // values the clone holds (a resumed run) and pass 1 on this store
+  const identifiers = new Set<string>();
   if (opts.valuesFrom) {
     for (const name of await opts.valuesFrom.tableNames()) {
       const cols = await textColumns(opts.valuesFrom, name);
@@ -202,6 +243,7 @@ export async function retroRedact(store: Store, opts: RetroOptions = {}): Promis
         for (const col of cols) {
           const v = row[col];
           if (typeof v !== "string" || !v) continue;
+          collectIdentifiers(col, v, identifiers);
           const r = redactText(v);
           if (r.hits > 0) for (const t of removedValues(v, r.text)) result.values.add(t);
         }
@@ -220,9 +262,11 @@ export async function retroRedact(store: Store, opts: RetroOptions = {}): Promis
     await scanTable(store, name, cols, (row) => {
       res.scanned++;
       const patch: Record<string, string> = {};
+      collectIdentifiers("session_id", String(row.id), identifiers);
       for (const col of cols) {
         const v = row[col];
         if (typeof v !== "string" || v === "") continue;
+        collectIdentifiers(col, v, identifiers);
         if (name === TABLES.events && col === "payload" && !parses(v)) {
           // stored broken (the old capture-time redaction): keep its text,
           // redacted, as one field of a valid document
@@ -242,6 +286,7 @@ export async function retroRedact(store: Store, opts: RetroOptions = {}): Promis
       if (Object.keys(patch).length > 0) tableChanges.set(String(row.id), patch);
     });
   }
+  for (const t of identifiers) result.values.delete(t);
   result.knownValues = result.values.size;
 
   // pass 2: the values where they appear bare (content columns only)
@@ -499,19 +544,23 @@ export async function verifyAgainstClone(live: Store, clone: Store): Promise<Clo
   const pc = await paths(clone);
   const pl = await paths(live);
   const pathsKept = [...pc.set].every((p) => pl.set.has(p));
-  // the values the patterns remove from the clone
+  // the values the patterns remove from the clone (identifiers excluded, as in retroRedact)
   const values = new Set<string>();
+  const identifiers = new Set<string>();
   for (const name of await clone.tableNames()) {
     const cols = await textColumns(clone, name);
     await scanTable(clone, name, cols, (row) => {
+      collectIdentifiers("session_id", String(row.id), identifiers);
       for (const col of cols) {
         const v = row[col];
         if (typeof v !== "string" || !v) continue;
+        collectIdentifiers(col, v, identifiers);
         const r = redactText(v);
         if (r.hits > 0) for (const t of removedValues(v, r.text)) values.add(t);
       }
     });
   }
+  for (const t of identifiers) values.delete(t);
   const left = new Set<string>();
   if (values.size) {
     const re = matcher(values);

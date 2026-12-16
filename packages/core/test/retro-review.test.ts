@@ -45,7 +45,7 @@ const rows = async (t: string) => (await store.table(t as never)).query().toArra
 describe("retroRedact on JSON payloads and plain words", () => {
   it("keeps payloads valid, paths and identifiers intact", async () => {
     await (await store.table(TABLES.events)).add([
-      ev("e1", { tool_input: { command: `export PGPASSWORD="${SECRET}" && psql`, file_path: `/r/${SECRET}/x.py` } }),
+      ev("e1", { tool_input: { command: `export PGPASSWORD="${SECRET}" && psql`, file_path: "/r/app/x.py" } }),
       ev("e2", { tool_input: { command: `echo ${SECRET}; echo ${SECRET}x; echo pre${SECRET}` } }),
       ev("e3", { text: 'DRF "Basic Authentication" and SessionAuthentication, quoted \\"x\\"' }),
     ]);
@@ -56,7 +56,7 @@ describe("retroRedact on JSON payloads and plain words", () => {
     const r = await retroRedact(store);
     const byId = Object.fromEntries((await rows(TABLES.events)).map((e) => [e.id, JSON.parse(String(e.payload))]));
     expect(byId.e1.tool_input.command).toBe('export PGPASSWORD="[REDACTED]" && psql');
-    expect(byId.e1.tool_input.file_path).toBe(`/r/${SECRET}/x.py`); // paths are never rewritten
+    expect(byId.e1.tool_input.file_path).toBe("/r/app/x.py"); // paths are never rewritten (see the identifiers test)
     expect(byId.e2.tool_input.command).toBe(`echo [REDACTED]; echo ${SECRET}x; echo pre${SECRET}`); // word boundaries
     expect(byId.e3.text).toBe('DRF "Basic Authentication" and SessionAuthentication, quoted \\"x\\"');
     expect((await rows(TABLES.messages))[0].content).toBe("use Basic Authentication");
@@ -72,6 +72,28 @@ describe("retroRedact on JSON payloads and plain words", () => {
     await retroRedact(store);
     const byId = Object.fromEntries((await rows(TABLES.events)).map((e) => [e.id, JSON.parse(String(e.payload))]));
     expect(byId.w2.cmd).toBe("SessionAuthentication and Authentication");
+  });
+});
+
+describe("identifiers are never propagated", () => {
+  it("leaves UUIDs, hex ids, session ids and path parts alone everywhere", async () => {
+    // on a live clone a session UUID caught by an assignment pattern was then
+    // removed from 74k messages and every scratchpad path that named it
+    const sid = "0e0b6a8e-6919-489b-8c9f-6fe80bcd24c6";
+    const hex = "3f2a9c4e1b7d8a6f5e4c3b2a19";
+    const named = "Abc123Def456Gh"; // also the name of a folder in a path
+    await (await store.table(TABLES.events)).add([
+      ev("i1", { cmd: `SESSION_TOKEN=${sid} and token: ${hex} and secret=${named}` }, { session_id: sid }),
+      ev("i2", { cmd: `see ${sid} ${hex} ${named}`, cwd: `/work/${named}/x` }, { session_id: sid }),
+    ]);
+    await (await store.table(TABLES.messages)).add([
+      { id: "mi", session_id: sid, ts: 1, role: "user", seq: 0, content: `scratchpad /tmp/${sid}/x and ${hex}`, repo: "/r", profile: "", vector: vec() },
+    ]);
+    const r = await retroRedact(store);
+    expect([...r.values]).toEqual([]);
+    const i2 = JSON.parse(String((await rows(TABLES.events)).find((e) => e.id === "i2")!.payload));
+    expect(i2.cmd).toBe(`see ${sid} ${hex} ${named}`);
+    expect((await rows(TABLES.messages)).find((m) => m.id === "mi")!.content).toBe(`scratchpad /tmp/${sid}/x and ${hex}`);
   });
 });
 
