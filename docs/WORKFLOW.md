@@ -14,7 +14,7 @@ Every session, event and message is attributed when it is captured:
 | `repo` | the main repo root (worktrees and subdirectories resolve to it) |
 | `repo_id` | `owner/name` from the `origin` remote, the same on every laptop |
 | `branch` | the transcript line's `gitBranch`; for hook events, the branch checked out at the cwd |
-| `ticket` | `CU-<id>`, in this order: a `lzo tag` override for the session, the branch (`<type>/CU-<id>-<slug>` or ClickUp's `CU-<id>_<Name>`), a folder of the cwd, the one ticket a prompt of the session named |
+| `ticket` | `CU-<id>`, in this order: a `lzo tag` override for the session, the branch (`<type>/CU-<id>-<slug>` or ClickUp's `CU-<id>_<Name>`), a folder of the cwd, the one ticket the current turn's prompt named (a typed prompt starts a turn; one naming no ticket, or several, ends the previous turn's) |
 | `step` | the workflow step set by `lzo tag`; nothing guesses it |
 
 Ids are normalised to `CU-<lowercase id>`. An id must contain a digit, so

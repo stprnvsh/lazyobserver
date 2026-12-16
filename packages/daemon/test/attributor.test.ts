@@ -62,15 +62,22 @@ describe("Attributor.resolve", () => {
     expect(r).toMatchObject({ branch: "fix/CU-86c9zzz11-y", ticket: "CU-86c9zzz11", ticket_source: "branch" });
   });
 
-  it("falls back to the one ticket a prompt named, then keeps it for the session", () => {
+  it("falls back to the one ticket a prompt named, for that turn only", () => {
+    // a prompt-named ticket stuck to the rest of a session: on the copy a
+    // long coordinator session put 82 % of all events on one ticket
     const a = new Attributor(path.join(dir, "tags-3.json"));
     expect(a.resolve(cfg, { sessionId: "s3", cwd: main }).ticket).toBe("");
     a.notePrompt("s3", "please plan CU-86c5plan1 before we build");
     expect(a.resolve(cfg, { sessionId: "s3", cwd: main })).toMatchObject({ ticket: "CU-86c5plan1", ticket_source: "prompt", branch: "dev" });
-    a.notePrompt("s3", "compare CU-86c1abc2d with CU-86c9zzz11"); // two tickets: ignored
+    a.notePrompt("s3", "<system-reminder>injected</system-reminder>"); // not a typed prompt: no change
     expect(a.resolve(cfg, { sessionId: "s3", cwd: main }).ticket).toBe("CU-86c5plan1");
     // a branch ticket wins over the prompt
     expect(a.resolve(cfg, { sessionId: "s3", cwd: wt }).ticket).toBe("CU-86c1abc2d");
+    a.notePrompt("s3", "compare CU-86c1abc2d with CU-86c9zzz11"); // two tickets: none for this turn
+    expect(a.resolve(cfg, { sessionId: "s3", cwd: main }).ticket).toBe("");
+    a.notePrompt("s3", "back to CU-86c5plan1");
+    a.notePrompt("s3", "now something unrelated"); // the next turn names none
+    expect(a.resolve(cfg, { sessionId: "s3", cwd: main }).ticket).toBe("");
   });
 
   it("lets a tag override the ticket and set the step, and keeps it across a restart", async () => {

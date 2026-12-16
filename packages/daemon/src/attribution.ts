@@ -8,8 +8,8 @@
  *  - branch: the transcript line's gitBranch, else the branch checked out
  *    at the cwd (hook payloads carry none);
  *  - ticket: a `lzo tag` override for the session, else the CU id in the
- *    branch, else in the cwd's folder names, else the one ticket a prompt
- *    of the session named; ticket_source says which;
+ *    branch, else in the cwd's folder names, else the one ticket the
+ *    current turn's prompt named; ticket_source says which;
  *  - step: the workflow step from `lzo tag`, when the workflow plugin (or a
  *    person) sets it. Nothing guesses it.
  *
@@ -85,11 +85,18 @@ export class Attributor {
     await rename(tmp, this.file);
   }
 
-  /** Remember the ticket a user prompt names, when it names exactly one. */
+  /**
+   * A typed prompt starts a turn: the turn belongs to the one ticket the
+   * prompt names, or to none (a prompt-named ticket that stuck to the rest
+   * of a session put 82 % of a copy's events on one ticket). Injected-only
+   * text (system reminders, notifications) is not a prompt.
+   */
   notePrompt(sessionId: string, text: string): void {
-    const found = ticketsInText(stripInjected(text));
-    if (found.length !== 1) return;
+    const clean = stripInjected(text).trim();
+    if (!clean) return;
+    const found = ticketsInText(clean);
     this.promptTickets.delete(sessionId);
+    if (found.length !== 1) return;
     this.promptTickets.set(sessionId, found[0]);
     if (this.promptTickets.size > MAX_PROMPT_SESSIONS) {
       this.promptTickets.delete(this.promptTickets.keys().next().value!);
