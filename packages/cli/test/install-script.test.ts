@@ -1,8 +1,9 @@
 /**
  * Requirements encoded here (scripts/install.sh, the team install):
  *  - one command sets up, in order: build, the global CLI, init with
- *    redaction on, a profile, a workspace attributed by GitHub org, the
- *    schema, capture hooks, MCP, the daemon and the daily job, then verify;
+ *    redaction on, a profile, a workspace attributed by GitHub org,
+ *    capture hooks, MCP, the daemon and the daily job, then verify (the
+ *    daemon migrates the schema itself);
  *  - --dry-run prints every step and changes nothing;
  *  - unknown options are refused.
  */
@@ -25,7 +26,6 @@ describe("install.sh", () => {
       "redaction on",
       "profile add work",
       "workspace add 'acme' --github-orgs 'Acme' --profile work",
-      " migrate",
       "capture install",
       "mcp install",
       "daemon",

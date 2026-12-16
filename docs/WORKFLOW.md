@@ -104,7 +104,14 @@ generated_at: 2026-12-16T10:00:00.000Z
 ```
 
 Notes reach the docs repo only through a docs pull request a person opens.
-Transcripts never leave the laptop; notes and handoffs are redacted.
+Notes and handoffs are redacted local files. `lzo curate` without
+`--offline` sends the ticket's redacted material (at most 100,000
+characters: session metadata, commits, files, decisions and a sampled
+excerpt of the ticket's conversation) to Claude through `claude -p` on the
+user's account, with no tools and no MCP servers; `--offline` sends nothing.
+`curate_ticket` writes only under its notes root
+(`~/.lazyobserver/exports/knowledge` unless `settings.knowledgeRoot` names
+another folder) and refuses any other path.
 
 ### Handoff (`lzo.handoff.v1`)
 

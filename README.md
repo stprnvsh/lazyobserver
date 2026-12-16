@@ -9,9 +9,23 @@ planes — durable **codebase memory** (what the code is and why) and a
 **tasks** two-way with ClickUp and GitHub Issues, and generates **daily
 reports** and a **local web dashboard** with full observability.
 
-Everything stays on your machine: an embedded LanceDB store with fully local
-embeddings (transformers.js/ONNX). Nothing leaves the device except the task
-status/comments you explicitly push and report exports you choose to share.
+The store is an embedded LanceDB on your machine with fully local
+embeddings (transformers.js/ONNX).
+
+What leaves the machine, exactly:
+
+- **To Claude (Anthropic), through `claude -p` on your own account**, only
+  when you run `lzo eod` or `lzo curate` without `--offline`, or opt the
+  daily job in with `--distill`: a redacted, evenly sampled excerpt of the
+  day's (or the ticket's) conversation plus session metadata (repos,
+  branches, files touched, commit SHAs, decisions), at most 100,000
+  characters. That run has no tools, no MCP servers, no slash commands and
+  no saved session. The MCP tool `curate_ticket` hands the same material to
+  the calling agent, which is already a Claude session.
+- **To ClickUp and GitHub**, only when you connect them: task pulls, and the
+  status and comments you push with `lzo tasks`.
+- Nothing else: the store (`~/.lazyobserver`), the embeddings, notes and
+  handoffs stay on this machine.
 
 ## Status
 
@@ -38,11 +52,11 @@ workspace that owns every repo whose `origin` is on the `Transcality`
 GitHub org (no repo list: `--github-org` / `--workspace` to change), the
 store schema, capture hooks with the SessionStart brief, the MCP server,
 the daemon under launchd and the daily job (`lzo daily --catch-up` at
-07:10), then `lzo doctor` and `lzo health`.
+07:10: memory import, task pull, handoff), then `lzo doctor` and `lzo health`.
 
-Data stays local: the store is `~/.lazyobserver`, embeddings run on the
-device, and nothing is sent anywhere except task updates you push and
-files you choose to share. Knowledge notes and handoffs are local files.
+The daily job does not distil: it sends nothing to Claude unless you install
+it with `scripts/install.sh --distill` (or `lzo daemon install-daily
+--distill`). See "What leaves the machine" at the top.
 
 ### Upgrading an existing install
 
