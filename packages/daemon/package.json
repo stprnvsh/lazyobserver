@@ -32,6 +32,11 @@
       "types": "./dist/ingest/embed.d.ts",
       "import": "./dist/ingest/embed.js",
       "default": "./dist/ingest/embed.js"
+    },
+    "./healthreport": {
+      "types": "./dist/healthreport.d.ts",
+      "import": "./dist/healthreport.js",
+      "default": "./dist/healthreport.js"
     }
   },
   "scripts": {
