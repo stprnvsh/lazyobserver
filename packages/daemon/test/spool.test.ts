@@ -115,11 +115,11 @@ describe("processSpoolOnce", () => {
     expect(byId.get("a1")!.workspace).toBe("transcality");
     expect(byId.get("a1")!.surface).toBe("vscode");
 
-    // payload cap kept identifying fields
-    const capped = JSON.parse(byId.get("a3")!.payload as string);
-    expect(capped._truncated).toBe(true);
-    expect(capped.tool_name).toBe("Bash");
-    expect((byId.get("a3")!.payload as string).length).toBeLessThanOrEqual(8192);
+    // a huge Bash output is slimmed to the head (spool-tickets.test), keeping identifying fields
+    const slim = JSON.parse(byId.get("a3")!.payload as string);
+    expect(slim.tool_name).toBe("Bash");
+    expect(slim.session_id).toBe("sess-9");
+    expect((byId.get("a3")!.payload as string).length).toBeLessThanOrEqual(3_000);
 
     // session rollup touched
     const sess = await (await store.table(TABLES.sessions))

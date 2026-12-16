@@ -14,7 +14,8 @@ import { readdir, readFile, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 
 import {
-  attributePath,
+  extractRefs,
+  formatRefs,
   isSelfCaptureSession,
   loadConfig,
   paths,
@@ -23,6 +24,7 @@ import {
   type Config,
 } from "@lazyobserver/core";
 
+import { Attributor } from "./attribution.js";
 import type { EventRow, Writer } from "./ingest/writer.js";
 import { embeddingText, isMemFile, type MemWrite } from "./memwrite.js";
 
@@ -109,6 +111,61 @@ function kindAndActor(payload: Record<string, unknown>): {
   }
 }
 
+const STR_CAP = 300;
+const OUTPUT_HEAD = 400;
+
+const cut = (v: unknown, n: number): unknown =>
+  typeof v === "string" && v.length > n ? v.slice(0, n) : v;
+
+/** Every string field of an object cut to `n` chars (one level deep). */
+function cutStrings(o: unknown, n: number): unknown {
+  if (!o || typeof o !== "object" || Array.isArray(o)) return cut(o, n);
+  return Object.fromEntries(Object.entries(o as Record<string, unknown>).map(([k, v]) => [k, cut(v, n)]));
+}
+
+/**
+ * The part of a hook payload worth keeping. Bash: the command, its
+ * description and the head of stdout/stderr (refs are extracted before
+ * this). Other tools: the input, no response. Prompts and file edits stay
+ * whole (capPayload bounds them); every other string is cut to 300 chars.
+ */
+export function slimPayload(payload: Record<string, unknown>): Record<string, unknown> {
+  const event = String(payload.hook_event_name ?? "");
+  if (event === "UserPromptSubmit") return payload;
+  const tool = String(payload.tool_name ?? "");
+  if (event === "PostToolUse" && FILE_EDIT_TOOLS.has(tool)) return payload;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(payload)) {
+    if (k === "tool_input" || k === "tool_response") continue;
+    out[k] = cutStrings(v, STR_CAP);
+  }
+  const input = (payload.tool_input ?? {}) as Record<string, unknown>;
+  if (event === "PostToolUse" && tool === "Bash") {
+    out.tool_input = {
+      command: cut(input.command, 2_000),
+      ...(input.description ? { description: cut(input.description, STR_CAP) } : {}),
+    };
+    const r = (payload.tool_response ?? {}) as Record<string, unknown>;
+    const resp: Record<string, unknown> = {};
+    if (typeof r.stdout === "string") resp.stdout = r.stdout.slice(0, OUTPUT_HEAD);
+    if (typeof r.stderr === "string" && r.stderr) resp.stderr = r.stderr.slice(0, 200);
+    if (r.interrupted) resp.interrupted = true;
+    out.tool_response = resp;
+  } else if (payload.tool_input !== undefined) {
+    out.tool_input = cutStrings(input, STR_CAP);
+  }
+  return out;
+}
+
+/** Commits and PRs a Bash hook event made, as the refs column value. */
+function refsOf(payload: Record<string, unknown>): string {
+  if (payload.tool_name !== "Bash") return "";
+  const input = (payload.tool_input ?? {}) as Record<string, unknown>;
+  const r = (payload.tool_response ?? {}) as Record<string, unknown>;
+  const output = [r.stdout, r.stderr].filter((x) => typeof x === "string").join("\n");
+  return formatRefs(extractRefs(String(input.command ?? ""), output));
+}
+
 function capPayload(payload: Record<string, unknown>): string {
   const full = JSON.stringify(payload);
   if (full.length <= PAYLOAD_CAP) return full;
@@ -156,12 +213,17 @@ export function toEventRow(
   fileName: string,
   evt: SpoolEvent,
   cfg: Config,
+  attributor: Attributor = new Attributor(),
 ): EventRow {
-  const payload = evt.payload;
-  const { kind, actor } = kindAndActor(payload);
-  const cwd = typeof payload.cwd === "string" ? payload.cwd : "";
-  // worktrees and subdirectories count as their main repo
-  const { repo, workspace } = cwd ? attributePath(cfg, cwd) : { repo: "", workspace: "" };
+  const raw = evt.payload;
+  const { kind, actor } = kindAndActor(raw);
+  const cwd = typeof raw.cwd === "string" ? raw.cwd : "";
+  const sessionId = String(raw.session_id ?? "");
+  if (kind === "prompt" && typeof raw.prompt === "string") attributor.notePrompt(sessionId, raw.prompt);
+  // worktrees and subdirectories count as their main repo; branch from git at the cwd
+  const at = attributor.resolve(cfg, { sessionId, cwd: cwd || undefined });
+  const refs = refsOf(raw);
+  const payload = slimPayload(raw);
   return {
     id: fileName.replace(/^evt-/, "").replace(/\.json$/, ""),
     ts: evt.envelope.ts ?? Date.now(),
@@ -169,9 +231,9 @@ export function toEventRow(
     surface: surfaceFromEnvelope(evt.envelope),
     actor,
     kind,
-    repo,
-    workspace,
-    branch: "",
+    repo: at.repo,
+    workspace: at.workspace,
+    branch: at.branch,
     task_id: String(evt.envelope.task ?? ""),
     payload: cfg.settings.redaction.enabled
       ? redactSecrets(capPayload(payload)).text
@@ -179,7 +241,34 @@ export function toEventRow(
     tokens_in: 0,
     tokens_out: 0,
     cost_usd: 0,
+    ticket: at.ticket,
+    step: at.step,
+    repo_id: at.repo_id,
+    refs,
   };
+}
+
+/** A `lzo tag` request: set or override a session's ticket and step. */
+export interface TagRequest {
+  session_id: string;
+  ticket?: string;
+  step?: string;
+  ts?: number;
+}
+
+export function isTagFile(name: string): boolean {
+  return name.startsWith("tag-") && name.endsWith(".json");
+}
+
+let sharedAttributor: Promise<Attributor> | null = null;
+/** One Attributor per process when the caller passes none (tags loaded once). */
+function defaultAttributor(): Promise<Attributor> {
+  sharedAttributor ??= (async () => {
+    const a = new Attributor();
+    await a.load();
+    return a;
+  })();
+  return sharedAttributor;
 }
 
 /** spool files whose rows are queued but not yet durable: name -> mark */
@@ -192,8 +281,9 @@ const inFlight = new WeakMap<Writer, Map<string, number>>();
  */
 export async function processSpoolOnce(
   writer: Writer,
-  opts: { flush?: boolean } = {},
+  opts: { flush?: boolean; attributor?: Attributor } = {},
 ): Promise<number> {
+  const attributor = opts.attributor ?? (await defaultAttributor());
   const dir = paths.spool();
   let entries: string[];
   try {
@@ -235,15 +325,38 @@ export async function processSpoolOnce(
     }
   }
 
-  const files = fresh.filter((f) => f.startsWith("evt-") && f.endsWith(".json"));
   const cfg = cfgForRedaction; // one config read per sweep
   let ingested = 0;
+  // tags first: they attribute the events of the same sweep
+  for (const file of fresh.filter(isTagFile).sort()) {
+    try {
+      const tag = JSON.parse(await readFile(path.join(dir, file), "utf8")) as TagRequest;
+      if (tag.session_id && (tag.ticket || tag.step)) {
+        await attributor.applyTag(tag.session_id, { ticket: tag.ticket, step: tag.step });
+        const at = attributor.resolve(cfg, { sessionId: tag.session_id });
+        const ts = tag.ts ?? Date.now();
+        writer.queueEvent({
+          id: file.replace(/\.json$/, ""), ts, session_id: tag.session_id, surface: "", actor: "user",
+          kind: "tag", repo: "", workspace: "", branch: "", task_id: "",
+          payload: JSON.stringify({ ticket: tag.ticket ?? "", step: tag.step ?? "" }),
+          tokens_in: 0, tokens_out: 0, cost_usd: 0, ticket: at.ticket, step: at.step, repo_id: "", refs: "",
+        });
+        writer.touchSession({ id: tag.session_id, ticket: at.ticket, ticket_source: at.ticket_source, step: at.step });
+      }
+      waiting.set(file, writer.mark());
+      ingested++;
+    } catch {
+      /* unreadable right now — retry next sweep */
+    }
+  }
+
+  const files = fresh.filter((f) => f.startsWith("evt-") && f.endsWith(".json"));
   for (const file of files) {
     try {
       const content = await readFile(path.join(dir, file), "utf8");
       const evt = parseSpoolFile(content);
       if (evt && !fromOwnRun(evt)) {
-        const row = toEventRow(file, evt, cfg);
+        const row = toEventRow(file, evt, cfg, attributor);
         writer.queueEvent(row);
         if (row.session_id) {
           writer.touchSession({
@@ -252,7 +365,12 @@ export async function processSpoolOnce(
             ended_at: row.ts,
             repo: row.repo,
             workspace: row.workspace,
+            branch: row.branch,
             surface: row.surface !== "unknown" ? row.surface : "",
+            ticket: row.ticket,
+            ticket_source: row.ticket ? attributor.resolve(cfg, { sessionId: row.session_id, cwd: String(evt.payload.cwd ?? "") || undefined }).ticket_source : "",
+            step: row.step,
+            repo_id: row.repo_id,
           });
         }
       }
@@ -307,7 +425,7 @@ export async function cleanStaleSpoolTmp(
 export async function spoolBacklog(dir: string = paths.spool()): Promise<number> {
   try {
     return (await readdir(dir)).filter(
-      (f) => (f.startsWith("evt-") || f.startsWith("mem-")) && f.endsWith(".json"),
+      (f) => (f.startsWith("evt-") || f.startsWith("mem-") || f.startsWith("tag-")) && f.endsWith(".json"),
     ).length;
   } catch {
     return 0;
