@@ -35,7 +35,8 @@ describe("escaped quotes", () => {
 
 describe("basic and digest", () => {
   it("are left alone when followed by a word", () => {
-    for (const t of ["DRF Basic Authentication and SessionAuthentication", "use Digest authentication here", "the basic configuration file"]) {
+    // on a live clone 18 hits remained with a digit or "=": hashes and ids
+    for (const t of ["DRF Basic Authentication and SessionAuthentication", "use Digest authentication here", "the basic configuration file", "image digest 3f2a9c4e1b7d8a6f", "Basic 2026fooBarBaz1x", "basic ab12cd34ef56gh78=="]) {
       expect(redactSecrets(t)).toEqual({ text: t, hits: 0 });
     }
   });

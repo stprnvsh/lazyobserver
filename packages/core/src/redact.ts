@@ -69,12 +69,19 @@ const PATTERNS: [RegExp, Replace][] = [
     /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g,
     () => "[REDACTED:jwt]",
   ],
-  // Authorization: Bearer|Basic|Token|Digest ... (basic, digest and token
-  // need a digit or "=" after them: "Basic Authentication" is a word)
+  // Authorization: Bearer <token>, Basic <base64 of user:password>, Token
+  // <value with a digit>. "Basic Authentication" is a word, and a hash after
+  // "digest" is not a credential (Digest auth sends key="value" pairs).
   [
-    /\b(bearer|basic|token|digest)\s+(?!\[REDACTED)([A-Za-z0-9._~+/=-]{12,})/gi,
-    (m, scheme, value) =>
-      /^bearer$/i.test(scheme) || /[0-9=]/.test(value) ? `${scheme} [REDACTED]` : m,
+    /\b(bearer|basic|token)\s+(?!\[REDACTED)([A-Za-z0-9._~+/=-]{12,})/gi,
+    (m, scheme, value) => {
+      const s = scheme.toLowerCase();
+      const credential =
+        s === "bearer" ||
+        (s === "token" && /[0-9]/.test(value)) ||
+        (s === "basic" && /^[\x20-\x7e]+:[\x20-\x7e]*$/.test(Buffer.from(value, "base64").toString("latin1")));
+      return credential ? `${scheme} [REDACTED]` : m;
+    },
   ],
   // credentials embedded in URLs — ANY scheme (postgres://, redis://, ...)
   [
