@@ -11,9 +11,10 @@
 # health check the clone is kept and the restore line is printed; delete it
 # once you are done with it.
 #
-# Duration measured on the copy: backfill ~25 min (35,558 messages embedded),
-# redaction ~2 min. Capture pauses meanwhile; hooks keep spooling and the
-# transcripts stay on disk, so nothing is lost: the daemon catches up.
+# Duration measured on a copy of the live data: backfill ~7 min (35,271
+# messages recovered and embedded, 451k events attributed), redaction ~2.5 min.
+# Capture pauses meanwhile; hooks keep spooling and the transcripts stay on
+# disk, so nothing is lost: the daemon catches up when it starts.
 set -eu
 
 REPO="$HOME/lazyobserver"
