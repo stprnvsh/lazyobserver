@@ -73,3 +73,4 @@ export {
 } from "./selfcapture.js";
 export { getSecret, setSecret } from "./secrets.js";
 export { redactSecrets, redactRecord, type RedactionResult } from "./redact.js";
+export { retroRedact, retroRedactFiles, type RetroResult } from "./retro.js";
