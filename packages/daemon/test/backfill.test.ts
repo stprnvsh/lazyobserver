@@ -149,6 +149,19 @@ describe("backfill", () => {
     old.close();
   });
 
+  it("does not multiply a duplicated id (the live store had 25 duplicated prompts)", async () => {
+    const dupDb = await Store.open(path.join(tmp, "dup-db"));
+    await dupDb.ensureTables();
+    const row = { id: "dup1", ts: T0 + 59_000, session_id: "s1", surface: "cli", actor: "user", kind: "prompt", repo, workspace: "", branch: "", task_id: "", payload: "{}", tokens_in: 0, tokens_out: 0, cost_usd: 0 };
+    await (await dupDb.table(TABLES.events)).add([row]);
+    await (await dupDb.table(TABLES.events)).add([row]);
+    await backfill(dupDb, opts());
+    await backfill(dupDb, opts());
+    const n = (await (await dupDb.table(TABLES.events)).query().where("id = 'dup1'").toArray()).length;
+    dupDb.close();
+    expect(n).toBe(1);
+  });
+
   it("changes nothing on a second run", async () => {
     const r = await backfill(store, opts());
     expect(r).toMatchObject({ messagesRecovered: 0, messagesAttributed: 0, eventsAttributed: 0, sessionsUpdated: 0 });

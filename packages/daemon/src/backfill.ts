@@ -22,6 +22,7 @@ import readline from "node:readline";
 
 import {
   chunkText,
+  collapseDuplicates,
   extractRefs,
   formatRefs,
   isSelfCaptureSession,
@@ -59,6 +60,8 @@ export interface BackfillResult {
   eventsAttributed: number;
   usageRows: number;
   sessionsUpdated: number;
+  /** duplicate rows collapsed per table */
+  collapsed: Record<string, number>;
 }
 
 interface Point extends Attribution {
@@ -119,8 +122,10 @@ async function applyPatches(store: Store, table: TableName, patches: Map<string,
   for (let i = 0; i < ids.length; i += BATCH) {
     const chunk = ids.slice(i, i + BATCH);
     const rows = (await tbl.query().where(`id IN (${chunk.map(quote).join(",")})`).toArray()) as Row[];
-    const merged = rows.map((r) => ({ ...plain(r), ...patches.get(String(r.id)) }));
-    if (merged.length) await tbl.mergeInsert("id").whenMatchedUpdateAll().whenNotMatchedInsertAll().execute(merged);
+    // one row per id: a duplicate in the source multiplies the target
+    const merged = new Map<string, Row>();
+    for (const r of rows) merged.set(String(r.id), { ...plain(r), ...patches.get(String(r.id)) });
+    if (merged.size) await tbl.mergeInsert("id").whenMatchedUpdateAll().whenNotMatchedInsertAll().execute([...merged.values()]);
   }
 }
 
@@ -139,10 +144,16 @@ export async function backfill(store: Store, opts: BackfillOptions): Promise<Bac
   const log = opts.log ?? (() => undefined);
   const result: BackfillResult = {
     transcripts: 0, lines: 0, messagesRecovered: 0, messagesAttributed: 0,
-    eventsAttributed: 0, usageRows: 0, sessionsUpdated: 0,
+    eventsAttributed: 0, usageRows: 0, sessionsUpdated: 0, collapsed: {},
   };
   const redact = opts.cfg.settings.redaction.enabled;
-  if (!opts.dryRun) await store.migrate();
+  if (!opts.dryRun) {
+    await store.migrate();
+    // rows sharing an id: collapse them once, before any rewrite multiplies them
+    const collapsed = await collapseDuplicates(store);
+    for (const [t, n] of Object.entries(collapsed)) log(`${t}: ${n} duplicate row(s) collapsed`);
+    result.collapsed = collapsed;
+  }
 
   const msgTbl = await store.table(TABLES.messages);
   const stored = new Map<string, Row>();
