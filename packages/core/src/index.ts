@@ -86,3 +86,15 @@ export {
   type WorkflowStep,
 } from "./ticket.js";
 export { extractRefs, formatRefs, parseRefs, type Refs } from "./refs.js";
+export {
+  areaRecall,
+  decisionsRegister,
+  renderTicketRecall,
+  ticketRecall,
+  type AreaQuery,
+  type AreaRecall,
+  type DecisionQuery,
+  type RecallDecision,
+  type RecallSession,
+  type TicketRecall,
+} from "./recall.js";
