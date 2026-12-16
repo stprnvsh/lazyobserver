@@ -16,7 +16,25 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-import { Embedder, redactSecrets, Store } from "@lazyobserver/core";
+import {
+  areaRecall,
+  buildCuratePrompt,
+  buildHandoff,
+  curateMaterial,
+  decisionsRegister,
+  Embedder,
+  NOTE_KINDS,
+  paths,
+  redactSecrets,
+  renderTicketRecall,
+  Store,
+  ticketFromBranch,
+  ticketRecall,
+  validateNotes,
+  writeNotes,
+} from "@lazyobserver/core";
+import { healthReport, renderHealth } from "@lazyobserver/daemon/healthreport";
+import path from "node:path";
 
 import {
   dailyBrief,
@@ -114,6 +132,121 @@ export function createServer(ctx: Ctx): McpServer {
       comment: z.string().optional(),
     },
     async (args) => text(await taskUpdate(ctx, args)),
+  );
+
+  // ------------------------------------------------------------------------
+  // the Code Development Workflow (docs/WORKFLOW.md is the contract)
+  // ------------------------------------------------------------------------
+  const error = (msg: string) => ({ content: [{ type: "text" as const, text: msg }], isError: true });
+  const ticketOf = (raw: string): string | null => ticketFromBranch(raw) || null;
+
+  server.tool(
+    "ticket_recall",
+    "Everything captured for a ClickUp ticket across repos and days: sessions (with summaries and workflow steps), the user's prompts, files touched, commits, pull requests and decisions. Use at the start of work on a ticket or when reviewing one.",
+    {
+      ticket: z.string().describe("CU-<id>, e.g. CU-86c1abc2d"),
+      format: z.enum(["markdown", "json"]).optional(),
+    },
+    async (args) => {
+      const t = ticketOf(args.ticket);
+      if (!t) return error(`not a ticket id: "${args.ticket}" (expected CU-<id>)`);
+      const r = await ticketRecall(ctx.store, t);
+      return text(args.format === "json" ? JSON.stringify(r, null, 2) : renderTicketRecall(r));
+    },
+  );
+
+  server.tool(
+    "curate_ticket",
+    "Distil a ticket's sessions into knowledge notes for a docs pull request (kinds: decision = ADR candidate, fact = runbook/concept change, gotcha = skill improvement, story_status = stories.yaml/PSD status). Call without `notes` to get the material and the note schema; distil it yourself; call again with `notes` (and `out`, e.g. docs-agents-skills/engineering/knowledge/inbox) to write them. Evidence is checked against the store; notes are redacted and written as files only.",
+    {
+      ticket: z.string().describe("CU-<id>"),
+      notes: z
+        .array(
+          z.object({
+            kind: z.enum(NOTE_KINDS),
+            title: z.string(),
+            body: z.string().describe("markdown"),
+            targets: z.array(z.string()).optional().describe("doc paths, skill names or story/PSD ids"),
+            evidence: z
+              .object({ sessions: z.array(z.string()).optional(), commits: z.array(z.string()).optional(), prs: z.array(z.string()).optional() })
+              .optional(),
+          }),
+        )
+        .optional(),
+      out: z.string().optional().describe("folder for the notes (default ~/.lazyobserver/exports/knowledge/inbox)"),
+    },
+    async (args) => {
+      const t = ticketOf(args.ticket);
+      if (!t) return error(`not a ticket id: "${args.ticket}" (expected CU-<id>)`);
+      const material = await curateMaterial(ctx.store, t, { budget: 30_000 });
+      if (!args.notes) return text(buildCuratePrompt(material));
+      const notes = validateNotes(args.notes, material);
+      const out = args.out ?? path.join(paths.exports(), "knowledge", "inbox");
+      const files = writeNotes(notes, t, out);
+      return text(`${files.length} note(s) written (${args.notes.length - notes.length} rejected):\n${files.join("\n")}`);
+    },
+  );
+
+  server.tool(
+    "area_recall",
+    "Planning recall (workflow step 3): what was learned before about an area — the tickets and sessions that edited given paths, and the decisions, memories and day docs that mention the paths, user-story/PSD ids or keywords.",
+    {
+      paths: z.array(z.string()).optional().describe("path fragments, e.g. apisim/views"),
+      story_ids: z.array(z.string()).optional().describe("user-story or PSD ids, e.g. US-12, PSD-3"),
+      keywords: z.array(z.string()).optional(),
+    },
+    async (args) => {
+      const r = await areaRecall(ctx.store, { paths: args.paths ?? [], storyIds: args.story_ids ?? [], keywords: args.keywords ?? [] });
+      return text(JSON.stringify(r, null, 2));
+    },
+  );
+
+  server.tool(
+    "decisions",
+    "The decisions register drawn from sessions: decisions with their options, choice, rationale and links (tickets, sessions, commits, PRs), newest first. Filter by ticket, repo, dates or text.",
+    {
+      ticket: z.string().optional(),
+      repo: z.string().optional(),
+      since: z.string().optional().describe("YYYY-MM-DD"),
+      until: z.string().optional().describe("YYYY-MM-DD"),
+      text: z.string().optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+    },
+    async (args) => {
+      const ticket = args.ticket ? ticketOf(args.ticket) : undefined;
+      if (args.ticket && !ticket) return error(`not a ticket id: "${args.ticket}"`);
+      const rows = await decisionsRegister(ctx.store, { ...args, ticket: ticket ?? undefined });
+      return text(rows.length ? JSON.stringify(rows, null, 2) : "No decisions match.");
+    },
+  );
+
+  server.tool(
+    "handoff",
+    "A lzo.handoff.v1 handoff for a ticket or a day: sessions with summaries, tickets with commits and PRs, decisions, notes and each session's open thread. For the handoff skill and the next agent.",
+    {
+      ticket: z.string().optional().describe("CU-<id>"),
+      date: z.string().optional().describe("YYYY-MM-DD (default today)"),
+    },
+    async (args) => {
+      if (args.ticket) {
+        const t = ticketOf(args.ticket);
+        if (!t) return error(`not a ticket id: "${args.ticket}"`);
+        return text(JSON.stringify(await buildHandoff(ctx.store, { ticket: t }), null, 2));
+      }
+      const date = args.date ?? new Date().toLocaleDateString("en-CA");
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return error("date must be YYYY-MM-DD");
+      return text(JSON.stringify(await buildHandoff(ctx.store, { date }), null, 2));
+    },
+  );
+
+  server.tool(
+    "health",
+    "lazyobserver's own health: capture completeness today, backlog, write errors, disk, last compaction, last day doc, task and memory-import freshness.",
+    {},
+    async () => {
+      const r = await healthReport();
+      return text(`${renderHealth(r)}\n\n${JSON.stringify(r, null, 2)}`);
+    },
   );
 
   return server;
