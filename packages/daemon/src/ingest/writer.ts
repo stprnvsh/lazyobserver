@@ -39,6 +39,10 @@ export interface EventRow {
   tokens_in: number;
   tokens_out: number;
   cost_usd: number;
+  ticket?: string;
+  step?: string;
+  repo_id?: string;
+  refs?: string;
 }
 
 export interface MessageRow {
@@ -51,6 +55,20 @@ export interface MessageRow {
   repo: string;
   profile: string;
   vector: number[];
+  branch?: string;
+  ticket?: string;
+}
+
+/** One assistant message's usage, reported on every line of the message. */
+export interface UsageReport {
+  /** the API message id (falls back to the line uuid) */
+  id: string;
+  ts: number;
+  in: number;
+  out: number;
+  cacheRead?: number;
+  cacheCreation?: number;
+  model?: string;
 }
 
 export interface SessionAggregate {
@@ -66,7 +84,52 @@ export interface SessionAggregate {
   tokens_in: number;
   tokens_out: number;
   cost_usd: number;
+  ticket: string;
+  step: string;
+  repo_id: string;
+  ticket_source: string;
 }
+
+/** What a caller reports about a session; totals come from the ledger. */
+export type SessionPatch = Partial<
+  Omit<SessionAggregate, "id" | "tokens_in" | "tokens_out" | "cost_usd">
+> & {
+  id: string;
+  /** an assistant message's usage (counted once per id) */
+  usage?: UsageReport;
+  /** an api_request's cost (counted once per id; the OTLP event is the ledger row) */
+  cost?: { id: string; usd: number };
+  /** loose additions (tests and callers without ids) */
+  tokens_in?: number;
+  tokens_out?: number;
+  cost_usd?: number;
+};
+
+/** In-memory state of one session; totals are sums over its ledger. */
+interface SessionState {
+  agg: Omit<SessionAggregate, "tokens_in" | "tokens_out" | "cost_usd">;
+  tickets: string[];
+  usage: Map<string, { in: number; out: number; usd: number }>;
+  costs: Map<string, number>;
+  loose: { in: number; out: number; usd: number };
+  /** merged with the stored row and ledger (after a restart) */
+  seeded: boolean;
+  lastTouch: number;
+}
+
+const SESSION_IDLE_MS = 6 * 3_600_000;
+const STRING_FIELDS = [
+  "repo",
+  "workspace",
+  "branch",
+  "profile",
+  "surface",
+  "model",
+  "ticket",
+  "step",
+  "repo_id",
+  "ticket_source",
+] as const;
 
 export interface WriterOptions {
   lane?: WriteLane;
@@ -96,7 +159,7 @@ const MAX_BACKOFF_MS = 5 * 60_000;
 export class Writer {
   private eventQueue: Pending<EventRow>[] = [];
   private messageQueue: Pending<MessageRow>[] = [];
-  private sessions = new Map<string, SessionAggregate>();
+  private sessions = new Map<string, SessionState>();
   /** session id -> first and last touch seq not yet committed */
   private dirtySessions = new Map<string, { first: number; last: number }>();
   private retries = new Map<TableName, { attempts: number; notBefore: number }>();
@@ -176,45 +239,138 @@ export class Writer {
     this.waitingSince ??= this.now();
   }
 
-  touchSession(patch: Partial<SessionAggregate> & { id: string }): void {
-    const existing: SessionAggregate = this.sessions.get(patch.id) ?? {
-      id: patch.id,
-      started_at: patch.started_at ?? Date.now(),
-      ended_at: patch.ended_at ?? Date.now(),
-      repo: "",
-      workspace: "",
-      branch: "",
-      profile: "",
-      surface: "",
-      model: "",
-      tokens_in: 0,
-      tokens_out: 0,
-      cost_usd: 0,
-    };
-    if (patch.started_at)
-      existing.started_at = Math.min(existing.started_at, patch.started_at);
-    if (patch.ended_at)
-      existing.ended_at = Math.max(existing.ended_at, patch.ended_at);
-    for (const key of [
-      "repo",
-      "workspace",
-      "branch",
-      "profile",
-      "surface",
-      "model",
-    ] as const) {
-      const v = patch[key];
-      if (v) existing[key] = v;
+  /** sessions held in memory (idle ones leave after their commit) */
+  get sessionsInMemory(): number {
+    return this.sessions.size;
+  }
+
+  /** Repo, branch and ticket last seen for a session (for OTLP rows). */
+  sessionInfo(id: string): Pick<SessionAggregate, "repo" | "workspace" | "branch" | "ticket" | "step" | "repo_id"> | null {
+    const s = this.sessions.get(id);
+    return s ? { repo: s.agg.repo, workspace: s.agg.workspace, branch: s.agg.branch, ticket: s.agg.ticket, step: s.agg.step, repo_id: s.agg.repo_id } : null;
+  }
+
+  touchSession(patch: SessionPatch): void {
+    let st = this.sessions.get(patch.id);
+    if (!st) {
+      const t = patch.started_at ?? patch.ended_at ?? patch.usage?.ts ?? this.now();
+      st = {
+        agg: {
+          id: patch.id, started_at: t, ended_at: patch.ended_at ?? t,
+          repo: "", workspace: "", branch: "", profile: "", surface: "", model: "",
+          ticket: "", step: "", repo_id: "", ticket_source: "",
+        },
+        tickets: [],
+        usage: new Map(),
+        costs: new Map(),
+        loose: { in: 0, out: 0, usd: 0 },
+        seeded: false,
+        lastTouch: this.now(),
+      };
+      this.sessions.set(patch.id, st);
     }
-    existing.tokens_in += patch.tokens_in ?? 0;
-    existing.tokens_out += patch.tokens_out ?? 0;
-    existing.cost_usd += patch.cost_usd ?? 0;
-    this.sessions.set(patch.id, existing);
+    const a = st.agg;
+    if (patch.started_at) a.started_at = Math.min(a.started_at, patch.started_at);
+    if (patch.ended_at) a.ended_at = Math.max(a.ended_at, patch.ended_at);
+    for (const key of STRING_FIELDS) {
+      const v = patch[key];
+      if (v) a[key] = v;
+    }
+    if (patch.ticket && !st.tickets.includes(patch.ticket)) st.tickets.push(patch.ticket);
+    if (patch.usage) this.recordUsage(st, patch.usage);
+    if (patch.cost) st.costs.set(patch.cost.id, patch.cost.usd);
+    st.loose.in += patch.tokens_in ?? 0;
+    st.loose.out += patch.tokens_out ?? 0;
+    st.loose.usd += patch.cost_usd ?? 0;
+    st.lastTouch = this.now();
     const seq = ++this.seq;
     this.waitingSince ??= this.now();
     const dirty = this.dirtySessions.get(patch.id);
     if (dirty) dirty.last = seq;
     else this.dirtySessions.set(patch.id, { first: seq, last: seq });
+  }
+
+  /** Count a message's usage once (largest report wins) and queue its ledger row. */
+  private recordUsage(st: SessionState, u: UsageReport): void {
+    const prev = st.usage.get(u.id);
+    const next = { in: Math.max(prev?.in ?? 0, u.in), out: Math.max(prev?.out ?? 0, u.out), usd: 0 };
+    if (prev && prev.in === next.in && prev.out === next.out) return;
+    st.usage.set(u.id, next);
+    this.queueEvent({
+      id: `use-${u.id}`, ts: u.ts, session_id: st.agg.id, surface: st.agg.surface, actor: "agent",
+      kind: "usage", repo: st.agg.repo, workspace: st.agg.workspace, branch: st.agg.branch, task_id: "",
+      payload: JSON.stringify({ model: u.model ?? st.agg.model, cache_read: u.cacheRead ?? 0, cache_creation: u.cacheCreation ?? 0 }),
+      tokens_in: next.in, tokens_out: next.out, cost_usd: 0,
+      ticket: st.agg.ticket, step: st.agg.step, repo_id: st.agg.repo_id, refs: "",
+    });
+  }
+
+  /**
+   * After a restart a session's first commit would overwrite its stored row
+   * with what this process saw. Merge the stored row and rebuild the totals
+   * from the ledger (usage and api_request events) first. A row stored
+   * before the ledger existed becomes a use-base-<session> ledger row.
+   */
+  private async seed(st: SessionState): Promise<void> {
+    st.seeded = true;
+    let stored: Record<string, unknown> | undefined;
+    let ledger: Record<string, unknown>[] = [];
+    try {
+      const sid = st.agg.id.replace(/'/g, "''");
+      stored = ((await (await this.store.table(TABLES.sessions)).query().where(`id = '${sid}'`).limit(1).toArray()) as Record<string, unknown>[])[0];
+      if (!stored) return;
+      ledger = (await (await this.store.table(TABLES.events))
+        .query()
+        .where(`session_id = '${sid}' AND (kind = 'usage' OR kind = 'api_request')`)
+        .select(["id", "kind", "tokens_in", "tokens_out", "cost_usd"])
+        .toArray()) as Record<string, unknown>[];
+    } catch {
+      return; // a store without queries (test doubles) or a transient read error
+    }
+    const a = st.agg;
+    a.started_at = Math.min(a.started_at, Number(stored.started_at) || a.started_at);
+    a.ended_at = Math.max(a.ended_at, Number(stored.ended_at) || 0);
+    for (const key of STRING_FIELDS) {
+      if (!a[key] && typeof stored[key] === "string") a[key] = stored[key] as string;
+    }
+    for (const t of String(stored.tickets ?? "").split(",").filter(Boolean)) {
+      if (!st.tickets.includes(t)) st.tickets.unshift(t);
+    }
+    for (const e of ledger) {
+      const id = String(e.id);
+      if (e.kind === "usage" && id.startsWith("use-")) {
+        const key = id.slice(4);
+        if (!st.usage.has(key)) {
+          st.usage.set(key, { in: Number(e.tokens_in) || 0, out: Number(e.tokens_out) || 0, usd: Number(e.cost_usd) || 0 });
+        }
+      } else if (e.kind === "api_request" && !st.costs.has(id)) {
+        st.costs.set(id, Number(e.cost_usd) || 0);
+      }
+    }
+    if (ledger.length === 0) {
+      // pre-ledger row: keep its totals as a base row of the ledger
+      const base = { in: Number(stored.tokens_in) || 0, out: Number(stored.tokens_out) || 0, usd: Number(stored.cost_usd) || 0 };
+      st.usage.set(`base-${a.id}`, base);
+      this.queueEvent({
+        id: `use-base-${a.id}`, ts: a.started_at, session_id: a.id, surface: a.surface, actor: "system",
+        kind: "usage", repo: a.repo, workspace: a.workspace, branch: a.branch, task_id: "",
+        payload: JSON.stringify({ base: true }), tokens_in: base.in, tokens_out: base.out, cost_usd: base.usd,
+        ticket: a.ticket, step: a.step, repo_id: a.repo_id, refs: "",
+      });
+    }
+  }
+
+  private totals(st: SessionState): { tokens_in: number; tokens_out: number; cost_usd: number } {
+    let tin = st.loose.in;
+    let tout = st.loose.out;
+    let usd = st.loose.usd;
+    for (const u of st.usage.values()) {
+      tin += u.in;
+      tout += u.out;
+      usd += u.usd;
+    }
+    for (const c of st.costs.values()) usd += c;
+    return { tokens_in: tin, tokens_out: tout, cost_usd: usd };
   }
 
   get pending(): number {
@@ -249,6 +405,12 @@ export class Writer {
 
   private async commitPending(): Promise<void> {
     if (this.pending === 0 || this.isPaused) return;
+    // merge restarted sessions with their stored rows before anything commits
+    // (seeding may queue a ledger base row, which must go out in this flush)
+    for (const id of this.dirtySessions.keys()) {
+      const st = this.sessions.get(id);
+      if (st && !st.seeded) await this.seed(st);
+    }
 
     const events = this.eventQueue.slice(0, this.maxRows).map((p) => p.row);
     if (await this.commit(TABLES.events, events)) {
@@ -272,11 +434,16 @@ export class Writer {
     }
 
     const upTo = this.seq;
-    const sessions = [...this.dirtySessions.keys()].map((id) => ({
-      ...this.sessions.get(id)!,
-      summary: "",
-      vector: new Array(384).fill(0),
-    }));
+    const sessions = [...this.dirtySessions.keys()].map((id) => {
+      const st = this.sessions.get(id)!;
+      return {
+        ...st.agg,
+        ...this.totals(st),
+        tickets: st.tickets.join(","),
+        summary: "",
+        vector: new Array(384).fill(0),
+      };
+    });
     if (await this.commit(TABLES.sessions, sessions)) {
       for (const { id } of sessions) {
         const dirty = this.dirtySessions.get(id)!;
@@ -284,9 +451,18 @@ export class Writer {
         else dirty.first = upTo + 1; // touched again while committing
       }
       this.counters.sessions += sessions.length;
+      this.evictIdle();
     }
 
     this.counters.flushes++;
+  }
+
+  /** Forget committed sessions nobody touched for 6 h (they re-seed if touched). */
+  private evictIdle(): void {
+    const cutoff = this.now() - SESSION_IDLE_MS;
+    for (const [id, st] of this.sessions) {
+      if (st.lastTouch < cutoff && !this.dirtySessions.has(id)) this.sessions.delete(id);
+    }
   }
 
   /**
