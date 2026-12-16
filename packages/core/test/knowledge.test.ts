@@ -99,3 +99,15 @@ describe("renderNote / writeNotes", () => {
     expect(readFileSync(first[0], "utf8")).toContain("token=[REDACTED] is not needed");
   });
 });
+
+describe("buildCuratePrompt", () => {
+  it("stays under MAX_PROMPT_CHARS however long the ticket's conversation", async () => {
+    const { buildCuratePrompt } = await import("../src/knowledge.js");
+    const { MAX_PROMPT_CHARS } = await import("../src/narrative.js");
+    const m = await curateMaterial(store, "CU-86c1abc2d");
+    const huge = { ...m, narrative: Array.from({ length: 400 }, (_, i) => ({ session_id: "aaaaaaaa-1", ts: T + i, role: "user", content: "w".repeat(700) })) };
+    const p = buildCuratePrompt(huge);
+    expect(p.length).toBeLessThanOrEqual(MAX_PROMPT_CHARS);
+    expect(p).toContain("w".repeat(700));
+  });
+});

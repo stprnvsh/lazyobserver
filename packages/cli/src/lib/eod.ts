@@ -20,6 +20,8 @@ import path from "node:path";
 import {
   cleanNarrative,
   distillWorkDir,
+  fitLines,
+  MAX_PROMPT_CHARS,
   parseRefs,
   isSelfCaptureSession,
   localDate,
@@ -66,6 +68,7 @@ export interface DayMaterial {
 
 /** Characters of conversation handed to the distiller. */
 const NARRATIVE_BUDGET = 60_000;
+export { MAX_PROMPT_CHARS };
 /** Per-chunk cap, so one pasted log cannot eat the budget. */
 const CHUNK_CAP = 700;
 /** Activity slice: a session is active for a slice with any event or message. */
@@ -223,7 +226,7 @@ const clock = (ts: number): string => new Date(ts).toTimeString().slice(0, 5);
 
 /** The distiller prompt; always redacted (it is handed to `claude -p`). */
 export function buildDistillPrompt(material: DayMaterial): string {
-  return redactSecrets(`You are the end-of-day memory distiller for a software engineer's work-observability tool.
+  const head = redactSecrets(`You are the end-of-day memory distiller for a software engineer's work-observability tool.
 Analyse the day's material below and return ONLY a JSON object (no markdown fence, no prose) with this exact shape:
 {
   "day_doc": {"title": "...", "body": "markdown: what was worked on, what was discussed, the thought process, what the USER contributed vs what the AGENT did, open threads"},
@@ -234,29 +237,49 @@ Analyse the day's material below and return ONLY a JSON object (no markdown fenc
 Rules: memory_upserts must be DURABLE codebase knowledge (architecture, gotchas, how things work) — not activity logs. The day_doc IS the activity narrative. Extract real decisions with their why, and name the session keys they were taken in. Write a summary for every session with real work. Be faithful to the material; do not invent. Empty arrays are fine.
 
 MATERIAL (${material.date}):
-sessions: ${JSON.stringify(material.sessions)}
+sessions: ${JSON.stringify(material.sessions.slice(0, 60).map((s) => ({ ...s, repo: s.repo.slice(-80), branch: s.branch.slice(0, 80) })))}
 event_counts: ${JSON.stringify(material.eventStats)}
-files_edited: ${JSON.stringify(material.filesEdited)}
+files_edited: ${JSON.stringify(material.filesEdited.slice(0, 60).map((f) => f.slice(-120)))}
 commands_sample: ${JSON.stringify(material.commands.slice(0, 30))}
-journal_notes: ${JSON.stringify(material.notes)}
+journal_notes: ${JSON.stringify(material.notes.slice(0, 30).map((n) => ({ title: n.title.slice(0, 120), body: n.body.slice(0, 400) })))}
 conversation (sampled across the day; [time session role]):
-${material.narrative
-  .map((n) => `[${clock(n.ts)} ${n.session_id.slice(0, 8)} ${n.role}] ${n.content}`)
-  .join("\n")}`).text;
+`).text;
+  const lines = material.narrative.map((n) => redactSecrets(`[${clock(n.ts)} ${n.session_id.slice(0, 8)} ${n.role}] ${n.content}`).text);
+  return head + fitLines(lines, MAX_PROMPT_CHARS - head.length - 100).join("\n");
 }
 
 export type DistillRunner = (prompt: string) => Promise<string>;
 
 /**
- * Default runner: headless `claude -p` on the user's own account. It runs
- * with the skip marker (hooks write no events) and in the distill work dir
- * (the tailer recognises its transcript), so eod never captures itself.
+ * Default runner: headless `claude -p` on the user's own account. What it
+ * sends to Claude (Anthropic) is the prompt and nothing else: no tools, no
+ * MCP servers (a strict, empty MCP config), no slash commands, no saved
+ * session, at most MAX_PROMPT_CHARS. It runs with the skip marker (hooks
+ * write no events) and in the distill work dir, so eod never captures
+ * itself. LAZYOBSERVER_CLAUDE_BIN replaces the binary (tests).
  */
+export const CLAUDE_ARGS = [
+  "-p",
+  "--output-format",
+  "json",
+  "--tools",
+  "",
+  "--strict-mcp-config",
+  "--mcp-config",
+  '{"mcpServers":{}}',
+  "--disable-slash-commands",
+  "--no-session-persistence",
+];
+
 export const claudeRunner: DistillRunner = (prompt) =>
   new Promise<string>((resolve, reject) => {
+    if (prompt.length > MAX_PROMPT_CHARS) {
+      reject(new Error(`prompt of ${prompt.length} chars is over the ${MAX_PROMPT_CHARS}-char cap: nothing sent`));
+      return;
+    }
     const cwd = distillWorkDir();
     mkdirSync(cwd, { recursive: true });
-    const child = spawn("claude", ["-p", "--output-format", "json"], {
+    const child = spawn(process.env.LAZYOBSERVER_CLAUDE_BIN || "claude", CLAUDE_ARGS, {
       cwd,
       env: { ...process.env, [SKIP_CAPTURE_ENV]: "1" },
       stdio: ["pipe", "pipe", "pipe"],

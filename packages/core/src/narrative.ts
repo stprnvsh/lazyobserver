@@ -100,3 +100,17 @@ export function sampleNarrative(
   }
   return picked.sort((a, b) => a.ts - b.ts);
 }
+
+/** The most any `claude -p` lazyobserver runs is sent, prompt and material together. */
+export const MAX_PROMPT_CHARS = 100_000;
+
+/** Lines evenly sampled so that, joined by newlines, they fit in `budget` chars. */
+export function fitLines(lines: string[], budget: number): string[] {
+  let out = lines;
+  const size = (l: string[]): number => l.reduce((n, x) => n + x.length + 1, 0);
+  while (out.length > 0 && size(out) > budget) {
+    const k = Math.max(0, Math.min(out.length - 1, Math.floor((out.length * budget) / size(out))));
+    out = evenPick(out, k);
+  }
+  return out;
+}

@@ -17,7 +17,7 @@
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { cleanNarrative, sampleNarrative, type NarrativeItem } from "./narrative.js";
+import { cleanNarrative, fitLines, MAX_PROMPT_CHARS, sampleNarrative, type NarrativeItem } from "./narrative.js";
 import { ticketRecall, type TicketRecall } from "./recall.js";
 import { redactSecrets } from "./redact.js";
 import type { Store } from "./store/index.js";
@@ -88,19 +88,21 @@ export function buildCuratePrompt(m: CurateMaterial): string {
     step: s.step,
     summary: s.summary,
   }));
-  return scrub(`You distil what one ticket's work taught into knowledge notes for a team's docs repository.
+  const head = scrub(`You distil what one ticket's work taught into knowledge notes for a team's docs repository.
 Return ONLY a JSON object (no fence, no prose): {"notes": [{"kind": "decision|fact|gotcha|story_status", "title": "...", "body": "markdown", "targets": ["doc path, skill name or story/PSD id"], "evidence": {"sessions": ["8-char session key"], "commits": ["sha"], "prs": ["url"]}}]}
 Kinds: decision = a hard-to-reverse choice with its alternatives and why (an ADR candidate); fact = how something works or how to operate it (a runbook or concept change); gotcha = a trap someone will hit again (a skill improvement); story_status = which user story or PSD item this ticket moved, to what status.
 Rules: only what the material shows; durable knowledge, not an activity log; cite the sessions and commits each note rests on; targets only when you can name them, else []; no secrets, tokens or personal data; empty "notes" is a valid answer.
 
 TICKET ${m.ticket}
-sessions: ${JSON.stringify(sessions)}
-commits: ${JSON.stringify(r.commits)}
-pull_requests: ${JSON.stringify(r.prs)}
+sessions: ${JSON.stringify(sessions.slice(0, 60))}
+commits: ${JSON.stringify(r.commits.slice(0, 100))}
+pull_requests: ${JSON.stringify(r.prs.slice(0, 50))}
 files_touched: ${JSON.stringify(r.files.slice(0, 60))}
-decisions_recorded: ${JSON.stringify(r.decisions.map((d) => ({ date: d.date, context: d.context, choice: d.choice, rationale: d.rationale })))}
+decisions_recorded: ${JSON.stringify(r.decisions.slice(0, 40).map((d) => ({ date: d.date, context: d.context.slice(0, 300), choice: d.choice.slice(0, 300), rationale: d.rationale.slice(0, 500) })))}
 conversation ([time session role]):
-${m.narrative.map((n) => `[${local(n.ts)} ${n.session_id.slice(0, 8)} ${n.role}] ${n.content}`).join("\n")}`);
+`);
+  const lines = m.narrative.map((n) => scrub(`[${local(n.ts)} ${n.session_id.slice(0, 8)} ${n.role}] ${n.content}`));
+  return head + fitLines(lines, MAX_PROMPT_CHARS - head.length - 100).join("\n");
 }
 
 /** Notes from a distiller's JSON (tolerates prose or a fence around it). */

@@ -51,6 +51,8 @@ export {
 export { buildSessionStartBrief } from "./brief.js";
 export {
   cleanNarrative,
+  fitLines,
+  MAX_PROMPT_CHARS,
   NARRATIVE_MIN_SESSION_CHUNKS,
   sampleNarrative,
   stripInjected,
