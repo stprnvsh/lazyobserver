@@ -27,6 +27,28 @@ export interface RetroResult {
   tables: Record<string, RetroTableResult>;
   totalChanged: number;
   totalHits: number;
+  /** distinct scrubbed values also removed where they appeared bare */
+  knownValues: number;
+  /** those values (memory only: for retroRedactFiles, never written) */
+  values: Set<string>;
+}
+
+/** what splits text into tokens: a scrubbed value is one token of its text */
+const SPLIT = /[\s"'=:,;&<>(){}[\]\\|`]+/;
+
+/** Tokens of `before` that redaction removed: the secret values themselves. */
+function removedValues(before: string, after: string): string[] {
+  return before
+    .split(SPLIT)
+    .filter((t) => t.length >= 12 && !/^[a-z]+$/.test(t) && !t.includes("REDACTED") && !after.includes(t));
+}
+
+/** Replace every bare occurrence of a known value (a token of the text). */
+function scrubKnown(text: string, values: Set<string>): string {
+  if (values.size === 0) return text;
+  let out = text;
+  for (const t of new Set(text.split(SPLIT))) if (values.has(t)) out = out.split(t).join("[REDACTED]");
+  return out;
 }
 
 const PAGE = 5_000;
@@ -50,56 +72,92 @@ export async function retroRedact(
   store: Store,
   opts: { dryRun?: boolean; log?: (line: string) => void } = {},
 ): Promise<RetroResult> {
-  const result: RetroResult = { tables: {}, totalChanged: 0, totalHits: 0 };
-  for (const name of await store.tableNames()) {
-    const tbl = await store.table(name as TableName);
-    const schema = await tbl.schema();
-    const textCols = schema.fields
-      .filter((f) => String(f.type) === "Utf8" && f.name !== "id")
-      .map((f) => f.name);
-    const res: RetroTableResult = { scanned: 0, changed: 0, hits: 0 };
-    result.tables[name] = res;
-    if (textCols.length === 0) continue;
+  const result: RetroResult = { tables: {}, totalChanged: 0, totalHits: 0, knownValues: 0, values: new Set() };
+  const textCols = new Map<string, string[]>();
+  const changes = new Map<string, Map<string, Record<string, string>>>();
 
-    // read everything first: writing while paging would shift the offsets
-    const changes = new Map<string, Record<string, string>>();
+  // read every row first (writing while paging would shift the offsets):
+  // pass 1 applies the patterns and collects the values they removed,
+  // pass 2 removes those values where they appear without their label
+  const scan = async (name: string, visit: (row: Record<string, unknown>, cols: string[]) => void): Promise<void> => {
+    const tbl = await store.table(name as TableName);
+    const cols = textCols.get(name)!;
     for (let offset = 0; ; offset += PAGE) {
-      const rows = (await tbl
-        .query()
-        .select(["id", ...textCols])
-        .limit(PAGE)
-        .offset(offset)
-        .toArray()) as Record<string, unknown>[];
-      for (const row of rows) {
-        res.scanned++;
-        const patch: Record<string, string> = {};
-        for (const col of textCols) {
-          const v = row[col];
-          if (typeof v !== "string" || v === "") continue;
-          const r = redactSecrets(v);
-          if (r.hits > 0 && r.text !== v) {
-            patch[col] = r.text;
-            res.hits += r.hits;
-          }
-        }
-        if (Object.keys(patch).length > 0) changes.set(String(row.id), patch);
-      }
+      const rows = (await tbl.query().select(["id", ...cols]).limit(PAGE).offset(offset).toArray()) as Record<string, unknown>[];
+      for (const row of rows) visit(row, cols);
       if (rows.length < PAGE) break;
     }
-    res.changed = changes.size;
+  };
+  for (const name of await store.tableNames()) {
+    const tbl = await store.table(name as TableName);
+    const cols = (await tbl.schema()).fields
+      .filter((f) => String(f.type) === "Utf8" && f.name !== "id")
+      .map((f) => f.name);
+    textCols.set(name, cols);
+    const res: RetroTableResult = { scanned: 0, changed: 0, hits: 0 };
+    result.tables[name] = res;
+    changes.set(name, new Map());
+    if (cols.length === 0) continue;
+    await scan(name, (row, cs) => {
+      res.scanned++;
+      const patch: Record<string, string> = {};
+      for (const col of cs) {
+        const v = row[col];
+        if (typeof v !== "string" || v === "") continue;
+        const r = redactSecrets(v);
+        if (r.hits > 0 && r.text !== v) {
+          patch[col] = r.text;
+          res.hits += r.hits;
+          for (const t of removedValues(v, r.text)) result.values.add(t);
+        }
+      }
+      if (Object.keys(patch).length > 0) changes.get(name)!.set(String(row.id), patch);
+    });
+  }
+  result.knownValues = result.values.size;
+  for (const [name, cols] of textCols) {
+    if (cols.length === 0 || result.values.size === 0) continue;
+    const tableChanges = changes.get(name)!;
+    await scan(name, (row) => {
+      const id = String(row.id);
+      const patch = tableChanges.get(id) ?? {};
+      let touched = false;
+      for (const col of cols) {
+        const v = patch[col] ?? row[col];
+        if (typeof v !== "string" || v === "") continue;
+        const scrubbed = scrubKnown(v, result.values);
+        if (scrubbed !== v) {
+          patch[col] = scrubbed;
+          touched = true;
+        }
+      }
+      if (touched) {
+        if (!tableChanges.has(id)) result.tables[name].hits++;
+        tableChanges.set(id, patch);
+      }
+    });
+  }
+  for (const [name, tableChanges] of changes) {
+    const res = result.tables[name];
+    res.changed = tableChanges.size;
     result.totalChanged += res.changed;
     result.totalHits += res.hits;
     opts.log?.(`${name}: ${res.scanned} rows scanned, ${res.changed} to scrub (${res.hits} secrets)`);
-    if (opts.dryRun || changes.size === 0) continue;
+  }
+  opts.log?.(`${result.knownValues} distinct scrubbed values also removed where they appear without a label`);
+  if (opts.dryRun) return result;
 
-    const ids = [...changes.keys()];
+  for (const [name, tableChanges] of changes) {
+    if (tableChanges.size === 0) continue;
+    const tbl = await store.table(name as TableName);
+    const ids = [...tableChanges.keys()];
     for (let i = 0; i < ids.length; i += WRITE_BATCH) {
       const chunk = ids.slice(i, i + WRITE_BATCH);
       const full = (await tbl
         .query()
         .where(`id IN (${chunk.map(quote).join(",")})`)
         .toArray()) as Record<string, unknown>[];
-      const rows = full.map((r) => ({ ...plain(r), ...changes.get(String(r.id)) }));
+      const rows = full.map((r) => ({ ...plain(r), ...tableChanges.get(String(r.id)) }));
       await tbl.mergeInsert("id").whenMatchedUpdateAll().whenNotMatchedInsertAll().execute(rows);
     }
     // an inverted index still holds the terms of the replaced rows
@@ -107,19 +165,20 @@ export async function retroRedact(
       await tbl.createIndex(col, { config: (await import("@lancedb/lancedb")).Index.fts(), replace: true });
     }
   }
-  if (!opts.dryRun) {
-    // drop every older version: they reference the unredacted fragments
-    for (const name of await store.tableNames()) {
-      await (await store.table(name as TableName)).optimize({ cleanupOlderThan: new Date(Date.now() + 60_000) }); // only the current version stays
-    }
+  // drop every older version: they reference the unredacted fragments
+  for (const name of await store.tableNames()) {
+    await (await store.table(name as TableName)).optimize({ cleanupOlderThan: new Date(Date.now() + 60_000) }); // only the current version stays
   }
   return result;
 }
 
 const TEXT_FILE = /\.(md|html|json|jsonl|txt|log)(\.\d+)?$/;
 
-/** Re-scrub the text files under `dirs` in place (atomically); returns counts. */
-export function retroRedactFiles(dirs: string[]): { scanned: number; changed: number } {
+/**
+ * Re-scrub the text files under `dirs` in place (atomically), also removing
+ * `values` (from retroRedact) where they appear bare; returns counts.
+ */
+export function retroRedactFiles(dirs: string[], values: Set<string> = new Set()): { scanned: number; changed: number } {
   let scanned = 0;
   let changed = 0;
   for (const dir of dirs) {
@@ -134,10 +193,10 @@ export function retroRedactFiles(dirs: string[]): { scanned: number; changed: nu
       const file = path.join(e.parentPath, e.name);
       scanned++;
       const text = readFileSync(file, "utf8");
-      const r = redactSecrets(text);
-      if (r.hits === 0 || r.text === text) continue;
+      const out = scrubKnown(redactSecrets(text).text, values);
+      if (out === text) continue;
       const tmp = `${file}.redact-tmp`;
-      writeFileSync(tmp, r.text, "utf8");
+      writeFileSync(tmp, out, "utf8");
       renameSync(tmp, file);
       changed++;
     }

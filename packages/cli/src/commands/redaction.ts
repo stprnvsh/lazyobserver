@@ -84,8 +84,8 @@ export function redactCommand(): Command {
         ok(`dry run: ${r.totalChanged} row(s) would be scrubbed (${r.totalHits} secrets); nothing written`);
         return;
       }
-      ok(`store: ${r.totalChanged} row(s) scrubbed (${r.totalHits} secrets); older versions pruned`);
-      const files = retroRedactFiles([paths.exports(), paths.logs()]);
+      ok(`store: ${r.totalChanged} row(s) scrubbed (${r.totalHits} secrets, ${r.knownValues} values also removed where they appeared bare); older versions pruned`);
+      const files = retroRedactFiles([paths.exports(), paths.logs()], r.values);
       ok(`files: ${files.changed} of ${files.scanned} scrubbed in exports/ and logs/`);
     });
 }

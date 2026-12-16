@@ -91,6 +91,46 @@ describe("retroRedact", () => {
     expect(hits.map((h) => h.id)).toEqual(["m2"]);
   });
 
+  it("leaves no copy when only a few rows of a big table change", async () => {
+    // a mergeInsert soft-deletes the old row; compaction rewrites a fragment
+    // only above 10 % deleted rows, so on the copy 67 of 300 sampled secrets
+    // stayed on disk inside fragments whose few changed rows were masked
+    const tbl = await store.table(TABLES.messages);
+    await tbl.add(
+      Array.from({ length: 200 }, (_, i) => ({
+        id: `bulk${i}`, session_id: "s2", ts: 10 + i, role: "assistant", seq: 0, content: `ordinary text number ${i}`, repo: "/r", profile: "p", vector: vec(0.3),
+      })),
+    );
+    await tbl.add([{ id: "late", session_id: "s2", ts: 999, role: "user", seq: 0, content: `token=${SECRET} late`, repo: "/r", profile: "p", vector: vec(0.3) }]);
+    // one big fragment holding the secret, as after a nightly compaction
+    await store.optimizeChanged({ [TABLES.messages]: -1 }, 0);
+    expect(bytesContain(path.join(dir, "db"), SECRET).length).toBeGreaterThan(0);
+    await retroRedact(store);
+    expect(bytesContain(path.join(dir, "db"), SECRET)).toEqual([]);
+    const after = await store.table(TABLES.messages);
+    expect(await after.countRows()).toBe(203);
+    const hits = await after.query().fullTextSearch("ordinary").limit(500).toArray();
+    expect(hits).toHaveLength(200);
+  });
+
+  it("also removes a scrubbed value where it appears without its label", async () => {
+    // on a copy of the live store, 75 of 300 sampled scrubbed values were
+    // still present in other rows that named them bare (psql ... VALUE)
+    await (await store.table(TABLES.messages)).add([
+      { id: "bare", session_id: "s3", ts: 5, role: "assistant", seq: 0, content: `connect with ${SECRET} as the password`, repo: "/r", profile: "p", vector: vec(0.2) },
+    ]);
+    const exp = path.join(dir, "exports");
+    mkdirSync(exp, { recursive: true });
+    writeFileSync(path.join(exp, "day.md"), `used ${SECRET} today\n`);
+    const r = await retroRedact(store);
+    const bare = (await (await store.table(TABLES.messages)).query().where("id = 'bare'").toArray())[0];
+    expect(bare.content).toBe("connect with [REDACTED] as the password");
+    expect(r.knownValues).toBeGreaterThan(0);
+    expect(retroRedactFiles([exp], r.values)).toEqual({ scanned: 1, changed: 1 });
+    expect(readFileSync(path.join(exp, "day.md"), "utf8")).toBe("used [REDACTED] today\n");
+    expect(bytesContain(path.join(dir, "db"), SECRET)).toEqual([]);
+  });
+
   it("finds nothing more on a second run", async () => {
     await retroRedact(store);
     const again = await retroRedact(store);
