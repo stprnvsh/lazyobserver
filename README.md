@@ -24,13 +24,39 @@ status/comments you explicitly push and report exports you choose to share.
 | M5 Reports + Web | report generator (md/html/json), local dashboard, exports | ✅ |
 | M6 Polish | workspace/profile management, redaction toggle, docs | ✅ |
 
-## Install
+## Install (team)
 
 ```bash
 git clone https://github.com/stprnvsh/lazyobserver && cd lazyobserver
-npm install && npm run build
-npm link -w lazyobserver        # provides `lazyobserver` and `lzo`
+scripts/install.sh                 # --dry-run to see the steps first
 ```
+
+One command sets up everything on a teammate's laptop, idempotently:
+build, the global `lzo` (linked to this checkout), `~/.lazyobserver` with
+redaction **on**, a `work` profile for `~/.claude`, a `transcality`
+workspace that owns every repo whose `origin` is on the `Transcality`
+GitHub org (no repo list: `--github-org` / `--workspace` to change), the
+store schema, capture hooks with the SessionStart brief, the MCP server,
+the daemon under launchd and the daily job (`lzo daily --catch-up` at
+07:10), then `lzo doctor` and `lzo health`.
+
+Data stays local: the store is `~/.lazyobserver`, embeddings run on the
+device, and nothing is sent anywhere except task updates you push and
+files you choose to share. Knowledge notes and handoffs are local files.
+
+### Upgrading an existing install
+
+```bash
+git pull && launchctl bootout gui/$(id -u)/com.lazyobserver.daemon
+npm ci && npm run build
+lzo migrate --backfill            # new columns; recover and attribute history
+lzo redact --retro                # re-scrub stored rows, exports and logs
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.lazyobserver.daemon.plist
+lzo health
+```
+
+`lzo migrate` and `lzo redact --retro` write the store directly, so they
+refuse to run while the daemon does.
 
 ## Setup (one time)
 
@@ -76,6 +102,22 @@ lzo web                    # dashboard: today / tasks / journal / search
 | `lzo init` | create `~/.lazyobserver` (dirs, config, LanceDB tables, embedding model) |
 | `lzo doctor [--no-model]` | verify install: store, model, hooks, telemetry, daemon, transcripts |
 | `lzo status` | config summary, store row counts, capture health, spool backlog |
+| `lzo health [--json]` | capture completeness today, backlog, errors, disk, last compaction and day doc, task and memory-import freshness; exit 1 on a failed check |
+| `lzo migrate [--backfill] [--since] [--dry-run]` | add new columns; recover lost messages and attribute history from transcripts (daemon stopped) |
+| `lzo redact --retro [--dry-run]` | re-scrub stored rows, exports and logs with the current patterns (daemon stopped) |
+
+### The Code Development Workflow
+| Command | What it does |
+|---|---|
+| `lzo tag --session <id> [--ticket CU-<id>] [--step <step>]` | set or override a session's ticket and workflow step (`--hook` for the plugin's SessionStart hook) |
+| `lzo ticket CU-<id> [--json]` | a ticket's sessions, prompts, files, commits, PRs and decisions, across repos and days |
+| `lzo curate --ticket CU-<id> [--out dir] [--offline] [--dry-run]` | knowledge notes (decision, fact, gotcha, story_status) for a docs PR |
+| `lzo handoff --ticket CU-<id>` / `lzo daily [--date] [--catch-up]` | `lzo.handoff.v1` JSON + markdown; `--catch-up` imports memory, syncs tasks and distils missing days first |
+| `lzo decisions [--ticket] [--repo] [--since] [--text]` | the decisions register |
+| `lzo area --paths a,b --stories US-12 --keywords x` | what was learned before about an area |
+
+The contract with the workflow plugin (what it may call, the MCP tool
+schemas, the note and handoff formats) is [docs/WORKFLOW.md](docs/WORKFLOW.md).
 
 ### Profiles & workspaces
 | Command | What it does |
@@ -106,7 +148,9 @@ lzo web                    # dashboard: today / tasks / journal / search
 | `lzo import claude-memory` | migrate `~/.claude/projects/*/memory/*.md` (idempotent) |
 
 MCP tools available in every session: `memory_search`, `work_recall`,
-`memory_save`, `journal_note`, `daily_brief`, `tasks_today`, `task_update`.
+`memory_save`, `journal_note`, `daily_brief`, `tasks_today`, `task_update`,
+and for the workflow `ticket_recall`, `curate_ticket`, `area_recall`,
+`decisions`, `handoff`, `health` ([docs/WORKFLOW.md](docs/WORKFLOW.md)).
 
 ### Tasks
 | Command | What it does |

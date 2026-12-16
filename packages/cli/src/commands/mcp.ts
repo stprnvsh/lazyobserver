@@ -46,7 +46,7 @@ export function mcpCommand(): Command {
         ]);
         ok("MCP server registered (user scope)");
         info(
-          "new sessions get: memory_search, work_recall, memory_save, journal_note, daily_brief",
+          "new sessions get: memory_search, work_recall, memory_save, journal_note, daily_brief, tasks_today, task_update, ticket_recall, curate_ticket, area_recall, decisions, handoff, health",
         );
       } catch (err) {
         fail(`claude mcp add-json failed: ${(err as Error).message}`);
