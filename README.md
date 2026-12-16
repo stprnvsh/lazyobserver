@@ -61,12 +61,15 @@ it with `scripts/install.sh --distill` (or `lzo daemon install-daily
 ### Upgrading an existing install
 
 ```bash
-git pull && launchctl bootout gui/$(id -u)/com.lazyobserver.daemon
-npm ci && npm run build
-lzo migrate --backfill            # new columns; recover and attribute history
-lzo redact --retro                # re-scrub stored rows, exports and logs
+git pull
+launchctl bootout gui/$(id -u)/com.lazyobserver.daemon     # wait until it has exited
+npm run build                       # npm ci only if package-lock.json changed
+cp -cR ~/.lazyobserver/db ~/lzo-pre-upgrade-db               # APFS clone: holds unredacted rows
+lzo migrate --backfill              # new columns, duplicate ids collapsed, history attributed
+lzo redact --retro --values-from ~/lzo-pre-upgrade-db        # verifies itself; re-run to resume
+lzo redact --verify --clone ~/lzo-pre-upgrade-db             # the gate
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.lazyobserver.daemon.plist
-lzo health
+lzo health && rm -rf ~/lzo-pre-upgrade-db
 ```
 
 `lzo migrate` and `lzo redact --retro` write the store directly, so they
