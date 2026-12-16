@@ -32,7 +32,7 @@ const xmlEscape = (s: string): string =>
  * launchd's PATH lacks nvm and ~/.local/bin, where `claude` lives, so the
  * PATH found at install time is pinned.
  */
-export function dailyPlist(o: { node: string; cli: string; pathEnv: string; logs: string }): string {
+export function dailyPlist(o: { node: string; cli: string; pathEnv: string; logs: string; distill?: boolean }): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -43,7 +43,7 @@ export function dailyPlist(o: { node: string; cli: string; pathEnv: string; logs
     <string>${xmlEscape(o.node)}</string>
     <string>${xmlEscape(o.cli)}</string>
     <string>daily</string>
-    <string>--catch-up</string>
+    <string>--catch-up</string>${o.distill ? "\n    <string>--distill</string>" : ""}
   </array>
   <key>StartCalendarInterval</key>
   <dict>
@@ -200,20 +200,22 @@ export function daemonCommand(): Command {
 
   cmd
     .command("install-daily")
-    .description("run `lzo daily --catch-up` every day at 07:10 (macOS launchd)")
-    .action(async () => {
+    .description("run `lzo daily --catch-up` every day at 07:10 (macOS launchd); nothing is sent to Claude unless --distill")
+    .option("--distill", "also distil missing days with claude -p (sends redacted, sampled conversation to Claude)")
+    .action(async (opts: { distill?: boolean }) => {
       const file = path.join(os.homedir(), "Library", "LaunchAgents", `${DAILY_LABEL}.plist`);
       const cli = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../index.js");
       await mkdir(path.dirname(file), { recursive: true });
       await writeFile(
         file,
-        dailyPlist({ node: process.execPath, cli, pathEnv: process.env.PATH ?? "/usr/bin:/bin", logs: paths.logs() }),
+        dailyPlist({ node: process.execPath, cli, pathEnv: process.env.PATH ?? "/usr/bin:/bin", logs: paths.logs(), distill: !!opts.distill }),
         "utf8",
       );
       try {
         await run("launchctl", ["unload", file]).catch(() => undefined);
         await run("launchctl", ["load", "-w", file]);
-        ok(`daily job loaded: ${file} (07:10: lzo daily --catch-up)`);
+        ok(`daily job loaded: ${file} (07:10: lzo daily --catch-up${opts.distill ? " --distill" : ""})`);
+        if (!opts.distill) info("distillation off: the job sends nothing to Claude (install-daily --distill to opt in)");
       } catch (err) {
         fail(`launchctl failed: ${(err as Error).message}`);
         process.exitCode = 1;

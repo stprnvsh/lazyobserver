@@ -26,7 +26,8 @@ const run = promisify(execFile);
 const cliDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist/index.js");
 let tmp: string;
 const lzo = (args: string[]) =>
-  run("node", [cliDist, ...args], { env: { ...process.env, LAZYOBSERVER_HOME: tmp, NO_COLOR: "1" } });
+  // a claude that always fails: no test sends anything anywhere
+  run("node", [cliDist, ...args], { env: { ...process.env, LAZYOBSERVER_HOME: tmp, NO_COLOR: "1", LAZYOBSERVER_CLAUDE_BIN: "/usr/bin/false" } });
 const T = Date.parse("2026-12-10T09:00:00");
 const zero = new Array(384).fill(0);
 
@@ -104,8 +105,14 @@ describe("lzo handoff / daily", () => {
     await expect(lzo(["daily", "--date", "2026-12-1x"])).rejects.toThrow();
   });
 
-  it("--catch-up --offline distils the days without a day doc", { timeout: 120_000 }, async () => {
-    const { stdout } = await lzo(["daily", "--date", "2026-12-11", "--catch-up", "--offline", "--out", path.join(tmp, "handoff")]);
+  it("--catch-up sends nothing to Claude: no distillation without --distill", { timeout: 120_000 }, async () => {
+    const { stdout } = await lzo(["daily", "--date", "2026-12-11", "--catch-up", "--out", path.join(tmp, "handoff")]);
+    expect(stdout).not.toContain("eod —");
+    expect(stdout).toMatch(/distillation off/);
+  });
+
+  it("--catch-up --distill --offline distils the days without a day doc", { timeout: 120_000 }, async () => {
+    const { stdout } = await lzo(["daily", "--date", "2026-12-11", "--catch-up", "--distill", "--offline", "--out", path.join(tmp, "handoff")]);
     expect(stdout).toContain("eod — 2026-12-10");
     expect(stdout).not.toContain("eod — 2026-12-09"); // has a day doc
     const queued = readdirSync(path.join(tmp, "spool")).filter((f) => f.startsWith("mem-"));

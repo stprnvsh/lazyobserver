@@ -29,6 +29,8 @@ describe("daily agent plist", () => {
     expect(xml).toMatch(/<key>Hour<\/key><integer>7<\/integer>\s*<key>Minute<\/key><integer>10<\/integer>/);
     expect(xml).toContain("<key>PATH</key><string>/c/bin:/usr/bin:/bin</string>");
     expect(xml).toContain("<string>/h/logs/daily.log</string>");
+    expect(xml).not.toContain("--distill"); // nothing goes to Claude by default
+    expect(dailyPlist({ node: "/n", cli: "/c", pathEnv: "/b", logs: "/l", distill: true })).toMatch(/<string>--catch-up<\/string>\s*<string>--distill<\/string>/);
   });
 });
 

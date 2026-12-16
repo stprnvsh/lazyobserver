@@ -4,13 +4,15 @@
  *   lzo ticket <CU-id>                  ticket recall (sessions, prompts, files, commits, PRs, decisions)
  *   lzo curate --ticket <CU-id>         knowledge notes for a docs PR (claude -p, or --offline)
  *   lzo handoff --ticket <CU-id>        lzo.handoff.v1 JSON + markdown for a ticket
- *   lzo daily [--date] [--catch-up]     the day's handoff; --catch-up first imports memory,
- *                                       syncs tasks and distils days without a day doc
+ *   lzo daily [--date] [--catch-up]     the day's handoff; --catch-up first imports memory
+ *                                       and syncs tasks; --distill also runs eod (sends to Claude)
  *   lzo decisions [filters]             the decisions register
  *   lzo area --paths/--stories/--keywords   planning recall for an area
  *   lzo health [--json]                 capture completeness and freshness (exit 1 on fail)
  *
- * All output is redacted; notes and handoffs are local files only.
+ * All output is redacted; notes and handoffs are local files. Only eod and
+ * curate without --offline send anything off the machine: a redacted,
+ * sampled excerpt (at most 100,000 chars) to Claude through claude -p.
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -100,7 +102,11 @@ export async function curateCommand(opts: CurateOptions): Promise<string[]> {
   const out = opts.out ?? path.join(paths.exports(), "knowledge", "inbox");
   const files = writeNotes(notes, ticket, out);
   ok(`${files.length} note(s) for ${ticket} in ${out}`);
-  info("review them and open a docs PR; nothing was sent anywhere");
+  info(
+    opts.offline
+      ? "review them and open a docs PR; nothing was sent anywhere"
+      : "review them and open a docs PR; the ticket's redacted material went to Claude through claude -p (no tools, no MCP)",
+  );
   return files;
 }
 
@@ -154,12 +160,16 @@ export function workflowCommands(): Command[] {
     });
 
   const daily = new Command("daily")
-    .description("write the day's lzo.handoff.v1; --catch-up first imports memory, syncs tasks and distils missing days")
+    .description("write the day's lzo.handoff.v1; --catch-up first imports memory and syncs tasks (and with --distill distils missing days)")
     .option("--date <date>", "YYYY-MM-DD (default today)")
-    .option("--catch-up", "import memory, sync tasks, eod for the last 7 days without a day doc")
-    .option("--offline", "with --catch-up: mechanical day docs, no LLM")
+    .option("--catch-up", "import memory files, pull tasks from connected sources")
+    .option(
+      "--distill",
+      "with --catch-up: run lzo eod for the last 7 days without a day doc; this sends each day's redacted, sampled conversation (at most 100,000 chars) to Claude through claude -p on your account",
+    )
+    .option("--offline", "with --distill: mechanical day docs, nothing sent")
     .option("--out <dir>", "folder (default ~/.lazyobserver/exports/handoff)")
-    .action(async (opts: { date?: string; catchUp?: boolean; offline?: boolean; out?: string }) => {
+    .action(async (opts: { date?: string; catchUp?: boolean; distill?: boolean; offline?: boolean; out?: string }) => {
       const date = opts.date ?? localDate();
       if (!DATE.test(date) || !Number.isFinite(Date.parse(`${date}T00:00:00`))) throw new Error(`--date must be YYYY-MM-DD, got "${date}"`);
       if (opts.catchUp) {
@@ -176,10 +186,14 @@ export function workflowCommands(): Command[] {
         } catch (err) {
           warn(`tasks sync failed: ${(err as Error).message}`);
         }
-        const store = await Store.open();
-        const missing = await daysWithoutDayDoc(store, date, 7);
-        store.close();
-        for (const d of missing) await eodCommand({ date: d, offline: opts.offline });
+        if (opts.distill) {
+          const store = await Store.open();
+          const missing = await daysWithoutDayDoc(store, date, 7);
+          store.close();
+          for (const d of missing) await eodCommand({ date: d, offline: opts.offline });
+        } else {
+          info("distillation off: no eod runs and nothing is sent to Claude (add --distill to opt in)");
+        }
       }
       const store = await Store.open();
       const h = await buildHandoff(store, { date });
