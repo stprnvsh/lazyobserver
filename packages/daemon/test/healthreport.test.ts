@@ -34,6 +34,10 @@ beforeAll(async () => {
   mkdirSync(mem);
   writeFileSync(path.join(mem, "a.md"), "---\nname: a\n---\nbody");
   writeFileSync(path.join(mem, "b.md"), "---\nname: b\n---\nbody");
+  // fixed mtimes: the check compares them with the import time, not the clock
+  const anHourBefore = new Date(NOW.getTime() - 3_600_000);
+  utimesSync(path.join(mem, "a.md"), anHourBefore, anHourBefore);
+  utimesSync(path.join(mem, "b.md"), anHourBefore, anHourBefore);
   writeFileSync(path.join(home, "config.json"), JSON.stringify({ profiles: [{ name: "w", claudeConfigDir: claude }] }));
   const line = (uuid: string, at: Date, text: string) =>
     JSON.stringify({ type: "user", uuid, sessionId: "s", cwd: "/r", timestamp: at.toISOString(), message: { role: "user", content: text } }) + "\n";
