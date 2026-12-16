@@ -110,7 +110,7 @@ export async function retroRedact(
   if (!opts.dryRun) {
     // drop every older version: they reference the unredacted fragments
     for (const name of await store.tableNames()) {
-      await (await store.table(name as TableName)).optimize({ cleanupOlderThan: new Date() });
+      await (await store.table(name as TableName)).optimize({ cleanupOlderThan: new Date(Date.now() + 60_000) }) // only the current version stays;
     }
   }
   return result;

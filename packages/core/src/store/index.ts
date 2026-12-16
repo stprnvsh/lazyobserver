@@ -155,7 +155,9 @@ export class Store {
     seen: Record<string, number>,
     keepVersionsMs: number = 60 * 60 * 1000,
   ): Promise<{ versions: Record<string, number>; optimized: string[] }> {
-    const cleanupOlderThan = new Date(Date.now() - keepVersionsMs);
+    // keepVersionsMs 0 means "only the compacted version": a cutoff of now
+    // kept a version stamped in the same instant now and then
+    const cleanupOlderThan = new Date(Date.now() - keepVersionsMs + (keepVersionsMs === 0 ? 60_000 : 0));
     const versions: Record<string, number> = {};
     const optimized: string[] = [];
     for (const name of await this.db.tableNames()) {
