@@ -38,6 +38,8 @@ export { FTS_COLUMNS, TABLE_SCHEMAS } from "./store/schemas.js";
 export { chunkText, type Chunk } from "./text.js";
 export {
   smartSearch,
+  looksLikeIdentifier,
+  NL_KEYWORD_WEIGHT,
   localDate,
   type SmartSearchOptions,
   type SmartSearchResult,
