@@ -7,9 +7,28 @@
  * that transcripts approximate. Metrics are accepted (200) and dropped:
  * the same numbers arrive via logs.
  */
+import { createHash } from "node:crypto";
 import http from "node:http";
 
 import type { Writer } from "./ingest/writer.js";
+
+/** request bodies above this are refused (413) instead of buffered */
+export const MAX_OTLP_BODY = 5 * 1024 * 1024;
+
+/** attributes an api_request row keeps: the accounting, not the identity */
+const KEEP = [
+  "model",
+  "input_tokens",
+  "output_tokens",
+  "cache_read_tokens",
+  "cache_creation_tokens",
+  "cost_usd",
+  "duration_ms",
+  "request_id",
+  "prompt.id",
+  "event.sequence",
+  "event.timestamp",
+];
 
 interface OtlpAttr {
   key: string;
@@ -70,38 +89,49 @@ export function ingestOtlpLogs(body: unknown, writer: Writer): number {
         const tokensIn = num(attrs["input_tokens"]);
         const tokensOut = num(attrs["output_tokens"]);
         const cost = num(attrs["cost_usd"]);
+        // the record itself names the row: a re-sent batch replaces it,
+        // two records of one millisecond stay two rows
+        const id = `otlp-${createHash("sha1")
+          .update(`${rec.timeUnixNano ?? ""}\n${JSON.stringify(rec.attributes ?? [])}`)
+          .digest("hex")
+          .slice(0, 24)}`;
+        const where = writer.sessionInfo(sessionId);
 
         writer.queueEvent({
-          id: `otlp-${sessionId}-${ts}-${count}`,
+          id,
           ts,
           session_id: sessionId,
           surface: "",
           actor: "agent",
           kind: "api_request",
-          repo: "",
-          workspace: "",
-          branch: "",
+          repo: where?.repo ?? "",
+          workspace: where?.workspace ?? "",
+          branch: where?.branch ?? "",
           task_id: "",
-          // truncate VALUES, never the serialized JSON (must stay parseable)
+          // the accounting attributes only (no user.email, terminal, ...)
           payload: JSON.stringify(
             Object.fromEntries(
-              Object.entries(attrs).map(([k, v]) => [
-                k,
-                typeof v === "string" ? v.slice(0, 500) : v,
-              ]),
+              KEEP.filter((k) => attrs[k] !== undefined).map((k) => {
+                const v = attrs[k];
+                return [k, typeof v === "string" ? v.slice(0, 200) : v];
+              }),
             ),
           ),
           tokens_in: tokensIn,
           tokens_out: tokensOut,
           cost_usd: cost,
+          ticket: where?.ticket ?? "",
+          step: where?.step ?? "",
+          repo_id: where?.repo_id ?? "",
+          refs: "",
         });
         if (sessionId) {
           writer.touchSession({
             id: sessionId,
-            cost_usd: cost,
+            cost: { id, usd: cost },
             model: String(attrs["model"] ?? "") || undefined,
             ended_at: ts,
-          } as never);
+          });
         }
         count++;
       }
@@ -120,9 +150,29 @@ export function startOtlpServer(
       res.writeHead(405).end();
       return;
     }
+    // low disk: nothing is committed, so nothing is queued either (the
+    // exporter retries later or drops the batch)
+    if (writer.paused) {
+      req.resume();
+      res.writeHead(503, { "retry-after": "60" }).end();
+      return;
+    }
     const chunks: Buffer[] = [];
-    req.on("data", (c: Buffer) => chunks.push(c));
+    let size = 0;
+    let refused = false;
+    req.on("data", (c: Buffer) => {
+      if (refused) return;
+      size += c.length;
+      if (size > MAX_OTLP_BODY) {
+        refused = true;
+        chunks.length = 0;
+        res.writeHead(413, { connection: "close" }).end();
+        return;
+      }
+      chunks.push(c);
+    });
     req.on("end", () => {
+      if (refused) return;
       if (req.url?.startsWith("/v1/logs")) {
         try {
           const n = ingestOtlpLogs(
