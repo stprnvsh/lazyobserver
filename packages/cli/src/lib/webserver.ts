@@ -44,6 +44,25 @@ function webDistDir(): string | null {
   }
 }
 
+/** Every string inside `v`, redacted (serialized JSON is never regex-edited). */
+export function redactDeep(v: unknown): unknown {
+  if (typeof v === "string") return redactSecrets(v).text;
+  if (Array.isArray(v)) return v.map(redactDeep);
+  if (v && typeof v === "object" && !(ArrayBuffer.isView(v))) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactDeep(x)]));
+  }
+  return v;
+}
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SESSION_RE = /^[\w.-]{1,128}$/;
+
+/** A request whose Host names this machine (DNS rebinding sends another name). */
+function localHost(host: string | undefined, port: number): boolean {
+  if (!host) return false;
+  return [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`].includes(host.toLowerCase());
+}
+
 export async function startWebServer(port: number): Promise<http.Server> {
   const store = await Store.open();
   let embedder: Embedder | null = null;
@@ -51,20 +70,30 @@ export async function startWebServer(port: number): Promise<http.Server> {
 
   const json = (res: http.ServerResponse, data: unknown): void => {
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify(data));
+    res.end(JSON.stringify(redactDeep(data)));
+  };
+  const bad = (res: http.ServerResponse, status: number, msg: string): void => {
+    res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: msg }));
   };
 
   const server = http.createServer(async (req, res) => {
     try {
-      const url = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
+      const actual = (server.address() as { port: number } | null)?.port ?? port;
+      if (!localHost(req.headers.host, actual)) return bad(res, 403, "host not allowed");
+      const url = new URL(req.url ?? "/", `http://127.0.0.1:${actual}`);
       const date = url.searchParams.get("date") ?? localDate();
+      if (!DATE_RE.test(date) || !Number.isFinite(Date.parse(`${date}T00:00:00`))) {
+        return bad(res, 400, "date must be YYYY-MM-DD");
+      }
+      const sessionParam = url.searchParams.get("session") ?? "";
+      if (sessionParam && !SESSION_RE.test(sessionParam)) return bad(res, 400, "bad session id");
 
       if (url.pathname === "/" || url.pathname.startsWith("/assets/")) {
         // the React app when built; the embedded vanilla page as fallback
         if (dist) {
           const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
           const file = path.resolve(dist, rel);
-          if (!file.startsWith(dist)) {
+          if (!file.startsWith(dist + path.sep)) {
             res.writeHead(403).end();
             return;
           }
@@ -93,17 +122,14 @@ export async function startWebServer(port: number): Promise<http.Server> {
       } else if (url.pathname === "/api/journal") {
         const rows = await (await store.table(TABLES.dailyMemory))
           .query()
-          .where(`date = '${date.replace(/'/g, "")}'`)
+          .where(`date = '${date}'`)
           .limit(300)
           .toArray();
         json(res, rows.map((r) => ({ ...r, vector: undefined })));
       } else if (url.pathname === "/api/events") {
-        const session = url.searchParams.get("session") ?? "";
         const from = Date.parse(`${date}T00:00:00`);
         const to = Date.parse(`${date}T23:59:59`);
-        const where = session
-          ? `session_id = '${session.replace(/'/g, "")}'`
-          : `ts >= ${from} AND ts <= ${to}`;
+        const where = sessionParam ? `session_id = '${sessionParam}'` : `ts >= ${from} AND ts <= ${to}`;
         const rows = await (await store.table(TABLES.events))
           .query()
           .where(where)
@@ -140,8 +166,7 @@ export async function startWebServer(port: number): Promise<http.Server> {
         const r = await assembleReport(store, m[1]);
         // exports are always scrubbed, whatever the capture setting
         const scrub = (s: string): string => redactSecrets(s).text;
-        if (m[2] === "json")
-          return json(res, JSON.parse(scrub(JSON.stringify(r))));
+        if (m[2] === "json") return json(res, r);
         const body = scrub(m[2] === "md" ? renderMarkdown(r) : renderHtml(r));
         res.writeHead(200, {
           "content-type": m[2] === "md" ? "text/markdown" : "text/html",
