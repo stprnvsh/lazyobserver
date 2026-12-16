@@ -199,7 +199,8 @@ Google, SendGrid, npm, SMTP2GO and OpenAI/Anthropic keys, JWTs, `Bearer`,
 `Basic` and `Token` headers, URL-embedded credentials, private-key blocks,
 `--password`-style flags, `NAME_SECRET=`/`"client_secret":` assignments and
 email addresses. Values that are types, env references, paths or numbers
-are left alone. `lzo redact --retro` applies the current patterns to rows
+are left alone, and JSON path fields (`file_path`, `cwd`, ...) are never
+rewritten. JSON payloads are redacted field by field and stay valid. `lzo redact --retro` applies the current patterns to rows
 captured earlier and prunes every older table version, so no unredacted
 copy stays on disk.
 
