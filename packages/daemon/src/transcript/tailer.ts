@@ -32,7 +32,6 @@ import {
 import path from "node:path";
 
 import {
-  attributePath,
   chunkText,
   isSelfCaptureSession,
   paths,
@@ -40,6 +39,7 @@ import {
   type Config,
 } from "@lazyobserver/core";
 
+import { Attributor } from "../attribution.js";
 import type { Writer } from "../ingest/writer.js";
 import { parseTranscriptLine } from "./parser.js";
 
@@ -55,6 +55,8 @@ export interface TailerOptions {
   maxLineBytes?: number;
   /** stop reading while the writer holds this many unflushed rows */
   highWater?: number;
+  /** repo, branch and ticket attribution (shared with the spool) */
+  attributor?: Attributor;
 }
 
 export class TranscriptTailer {
@@ -70,6 +72,7 @@ export class TranscriptTailer {
   private readonly windowBytes: number;
   private readonly maxLineBytes: number;
   private readonly highWater: number;
+  private readonly attributor: Attributor;
   readonly counters = {
     linesParsed: 0,
     messagesQueued: 0,
@@ -92,6 +95,7 @@ export class TranscriptTailer {
     this.windowBytes = opts.windowBytes ?? 16 * 1024 * 1024;
     this.maxLineBytes = opts.maxLineBytes ?? 64 * 1024 * 1024;
     this.highWater = opts.highWater ?? 5_000;
+    this.attributor = opts.attributor ?? new Attributor();
   }
 
   async loadState(): Promise<void> {
@@ -163,7 +167,6 @@ export class TranscriptTailer {
     for (const root of this.roots) {
       const files = await this.listTranscripts(root.dir);
       for (const f of files) listed.add(f);
-      this.counters.filesTracked = files.length;
       for (const file of files) {
         try {
           processed += await this.sweepFile(file, root.profile, firstScan);
@@ -174,6 +177,7 @@ export class TranscriptTailer {
       }
     }
 
+    this.counters.filesTracked = listed.size;
     if (firstScan) {
       this.state.initializedAt = Date.now();
       this.dirty = true;
@@ -286,24 +290,43 @@ export class TranscriptTailer {
       count++;
       // a lazyobserver run filed under another project slug
       if (isSelfCaptureSession({ cwd: meta?.cwd })) continue;
+      // a typed prompt naming one ticket attributes a session whose branch has none
+      for (const m of messages) {
+        if (m.role === "user" && meta) this.attributor.notePrompt(meta.sessionId, m.text);
+      }
       // worktrees and subdirectories count as their main repo
-      const { repo, workspace } = meta?.cwd
-        ? attributePath(cfg, meta.cwd)
-        : { repo: "", workspace: "" };
+      const at = meta
+        ? this.attributor.resolve(cfg, { sessionId: meta.sessionId, cwd: meta.cwd, branch: meta.gitBranch })
+        : null;
+      const repo = at?.repo ?? "";
+      const workspace = at?.workspace ?? "";
 
-      if (meta) {
+      if (meta && at) {
         this.writer.touchSession({
           id: meta.sessionId,
           started_at: meta.ts,
           ended_at: meta.ts,
           repo,
           workspace,
-          branch: meta.gitBranch ?? "",
+          branch: at.branch,
           profile,
           surface: meta.surface ?? "",
           model: meta.model ?? "",
-          tokens_in: meta.usage?.input ?? 0,
-          tokens_out: meta.usage?.output ?? 0,
+          ticket: at.ticket,
+          ticket_source: at.ticket_source,
+          step: at.step,
+          repo_id: at.repo_id,
+          usage: meta.usage
+            ? {
+                id: meta.usage.id,
+                ts: meta.ts ?? Date.now(),
+                in: meta.usage.input,
+                out: meta.usage.output,
+                cacheRead: meta.usage.cacheRead,
+                cacheCreation: meta.usage.cacheCreation,
+                model: meta.model,
+              }
+            : undefined,
         });
       }
 
@@ -322,12 +345,16 @@ export class TranscriptTailer {
             kind: "prompt",
             repo,
             workspace,
-            branch: meta?.gitBranch ?? "",
+            branch: at?.branch ?? "",
             task_id: "",
             payload: JSON.stringify({ prompt: text.slice(0, 6000), queued: true }),
             tokens_in: 0,
             tokens_out: 0,
             cost_usd: 0,
+            ticket: at?.ticket ?? "",
+            step: at?.step ?? "",
+            repo_id: at?.repo_id ?? "",
+            refs: "",
           });
         }
         for (const chunk of chunkText(m.text)) {
@@ -340,6 +367,8 @@ export class TranscriptTailer {
             content: redactionOn ? redactSecrets(chunk.text).text : chunk.text,
             repo,
             profile,
+            branch: at?.branch ?? "",
+            ticket: at?.ticket ?? "",
           });
           this.counters.messagesQueued++;
         }

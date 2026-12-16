@@ -33,7 +33,14 @@ export interface ParsedLineMeta {
   surface?: "vscode" | "cli";
   model?: string;
   ts?: number;
-  usage?: { input: number; output: number };
+  usage?: {
+    /** API message id: repeated on every content-block line of one message */
+    id: string;
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheCreation: number;
+  };
 }
 
 export interface ParsedLine {
@@ -124,12 +131,20 @@ export function parseTranscriptLine(line: string): ParsedLine {
   if (type === "assistant") {
     if (typeof message.model === "string") meta.model = message.model;
     const usage = message.usage as
-      | { input_tokens?: number; output_tokens?: number }
+      | {
+          input_tokens?: number;
+          output_tokens?: number;
+          cache_read_input_tokens?: number;
+          cache_creation_input_tokens?: number;
+        }
       | undefined;
     if (usage) {
       meta.usage = {
+        id: typeof message.id === "string" && message.id ? message.id : uuid,
         input: usage.input_tokens ?? 0,
         output: usage.output_tokens ?? 0,
+        cacheRead: usage.cache_read_input_tokens ?? 0,
+        cacheCreation: usage.cache_creation_input_tokens ?? 0,
       };
     }
   }
