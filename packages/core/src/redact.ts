@@ -79,7 +79,10 @@ const PATTERNS: [RegExp, Replace][] = [
       const credential =
         s === "bearer" ||
         (s === "token" && /[0-9]/.test(value)) ||
-        (s === "basic" && /^[\x20-\x7e]+:[\x20-\x7e]*$/.test(Buffer.from(value, "base64").toString("latin1")));
+        (s === "basic" &&
+          /^[A-Za-z0-9+/]+={0,2}$/.test(value) &&
+          value.length % 4 !== 1 &&
+          /^[\x20-\x7e]+:[\x20-\x7e]*$/.test(Buffer.from(value, "base64").toString("latin1")));
       return credential ? `${scheme} [REDACTED]` : m;
     },
   ],

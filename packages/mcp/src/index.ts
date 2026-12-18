@@ -27,7 +27,7 @@ import {
   NOTE_KINDS,
   notesFolder,
   paths,
-  redactSecrets,
+  redactText,
   renderTicketRecall,
   Store,
   ticketFromBranch,
@@ -55,9 +55,10 @@ export * from "./handlers.js";
 export function createServer(ctx: Ctx): McpServer {
   const server = new McpServer({ name: "lazyobserver", version: "0.1.0" });
   // tool output is a handoff into a session: always scrubbed, since rows
-  // captured with redaction off still hold raw secrets
+  // captured with redaction off still hold raw secrets; JSON answers are
+  // redacted field by field so paths stay intact and JSON stays valid.
   const text = (t: string): { content: { type: "text"; text: string }[] } => ({
-    content: [{ type: "text", text: redactSecrets(t).text }],
+    content: [{ type: "text", text: redactText(t).text }],
   });
 
   server.tool(
@@ -141,6 +142,7 @@ export function createServer(ctx: Ctx): McpServer {
   // ------------------------------------------------------------------------
   const error = (msg: string) => ({ content: [{ type: "text" as const, text: msg }], isError: true });
   const ticketOf = (raw: string): string | null => ticketFromBranch(raw) || null;
+  const validDate = (d: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Date.parse(`${d}T00:00:00`));
 
   server.tool(
     "ticket_recall",
@@ -223,6 +225,8 @@ export function createServer(ctx: Ctx): McpServer {
     async (args) => {
       const ticket = args.ticket ? ticketOf(args.ticket) : undefined;
       if (args.ticket && !ticket) return error(`not a ticket id: "${args.ticket}"`);
+      if (args.since && !validDate(args.since)) return error("since must be YYYY-MM-DD");
+      if (args.until && !validDate(args.until)) return error("until must be YYYY-MM-DD");
       const rows = await decisionsRegister(ctx.store, { ...args, ticket: ticket ?? undefined });
       return text(rows.length ? JSON.stringify(rows, null, 2) : "No decisions match.");
     },
@@ -242,7 +246,7 @@ export function createServer(ctx: Ctx): McpServer {
         return text(JSON.stringify(await buildHandoff(ctx.store, { ticket: t }), null, 2));
       }
       const date = args.date ?? new Date().toLocaleDateString("en-CA");
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return error("date must be YYYY-MM-DD");
+      if (!validDate(date)) return error("date must be YYYY-MM-DD");
       return text(JSON.stringify(await buildHandoff(ctx.store, { date }), null, 2));
     },
   );

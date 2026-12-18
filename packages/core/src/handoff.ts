@@ -69,12 +69,21 @@ export async function buildHandoff(
     messageWhere = `ts >= ${from} AND ts <= ${to} AND role != 'thinking'`;
   } else {
     const t = ticketFromBranch(scope.ticket) || scope.ticket;
-    sessionRows = (await (await store.table(TABLES.sessions))
+    sessionRows = ((await (await store.table(TABLES.sessions))
       .query()
       .where(`ticket = ${q(t)} OR tickets LIKE ${q(`%${t}%`)}`)
-      .toArray()) as Row[];
-    from = Math.min(...sessionRows.map((s) => Number(s.started_at)), now.getTime());
-    to = Math.max(...sessionRows.map((s) => Number(s.ended_at)), 0) || now.getTime();
+      .toArray()) as Row[]).filter(
+      (r) =>
+        str(r.ticket) === t ||
+        str(r.tickets)
+          .split(",")
+          .map((x) => x.trim())
+          .includes(t),
+    );
+    const starts = sessionRows.map((s) => Number(s.started_at)).filter((n) => Number.isFinite(n) && n > 0);
+    const ends = sessionRows.map((s) => Number(s.ended_at)).filter((n) => Number.isFinite(n) && n > 0);
+    from = starts.length ? Math.min(...starts) : now.getTime();
+    to = ends.length ? Math.max(...ends) : now.getTime();
     eventWhere = `ticket = ${q(t)}`;
     messageWhere = `ticket = ${q(t)} AND role != 'thinking'`;
   }
@@ -130,6 +139,7 @@ export async function buildHandoff(
 
   const decisionsAll = (await (await store.table(TABLES.decisions)).query().toArray()) as Row[];
   const ticketSet = new Set(tickets.map((t) => t.ticket));
+  if ("ticket" in scope) ticketSet.add(ticketFromBranch(scope.ticket) || scope.ticket);
   const decisions = decisionsAll
     .map((d) => {
       let links: { tickets?: string[]; sessions?: string[] } = {};

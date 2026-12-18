@@ -14,7 +14,7 @@
  * with times, commit SHAs, PR URLs). Evidence is checked against the store,
  * and every note is redacted.
  */
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { cleanNarrative, fitLines, MAX_PROMPT_CHARS, sampleNarrative, type NarrativeItem } from "./narrative.js";
@@ -131,6 +131,7 @@ export function validateNotes(raw: unknown[], m: CurateMaterial): KnowledgeNote[
     if (!title || !body) continue;
     const ev = (x.evidence ?? {}) as Record<string, unknown>;
     const sessions = strings(ev.sessions)
+      .filter((k) => k.length >= 8)
       .map((k) => m.recall.sessions.find((s) => s.id === k || s.id.startsWith(k.slice(0, 8))))
       .filter((s): s is NonNullable<typeof s> => !!s);
     out.push({
@@ -140,7 +141,9 @@ export function validateNotes(raw: unknown[], m: CurateMaterial): KnowledgeNote[
       targets: strings(x.targets).map(scrub),
       evidence: {
         sessions: [...new Map(sessions.map((s) => [s.id, { id: s.id, started: local(s.started_at), ended: local(s.ended_at) }])).values()],
-        commits: strings(ev.commits).filter((c) => m.recall.commits.some((k) => k.startsWith(c) || c.startsWith(k))),
+        commits: strings(ev.commits).filter(
+          (c) => c.length >= 7 && /^[0-9a-f]+$/i.test(c) && m.recall.commits.some((k) => k.startsWith(c) || c.startsWith(k)),
+        ),
         prs: strings(ev.prs).filter((p) => m.recall.prs.includes(p)),
       },
     });
@@ -206,10 +209,24 @@ export function offlineNotes(m: CurateMaterial): KnowledgeNote[] {
   );
 }
 
+/** Resolve through symlinks for the deepest existing ancestor of `p`. */
+function realAncestor(p: string): string {
+  const parts: string[] = [];
+  let cur = path.resolve(p);
+  while (!existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    parts.unshift(path.basename(cur));
+    cur = parent;
+  }
+  const real = existsSync(cur) ? realpathSync(cur) : cur;
+  return path.join(real, ...parts);
+}
+
 /**
  * Where an agent (the MCP tool) may write notes: `out` relative to the root
- * (default `inbox`), never with "..", never outside the root. Returns the
- * folder, or null when `out` is refused.
+ * (default `inbox`), never with "..", never outside the root (symlinks included).
+ * Returns the folder, or null when `out` is refused.
  */
 export function notesFolder(root: string, out?: string): string | null {
   const want = out ?? "inbox";
@@ -218,5 +235,10 @@ export function notesFolder(root: string, out?: string): string | null {
   const target = path.isAbsolute(want) ? path.resolve(want) : path.resolve(base, want);
   const rel = path.relative(base, target);
   if (rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  // also verify after resolving symlinks so a link inside root cannot escape
+  const realBase = realAncestor(base);
+  const realTarget = realAncestor(target);
+  const realRel = path.relative(realBase, realTarget);
+  if (realRel.startsWith("..") || path.isAbsolute(realRel)) return null;
   return target;
 }

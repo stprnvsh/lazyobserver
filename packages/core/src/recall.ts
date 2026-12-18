@@ -112,6 +112,13 @@ const filePath = (payload: unknown): string => {
   return str(input.file_path) || str(input.notebook_path);
 };
 
+const hasTicket = (row: Row, ticket: string): boolean =>
+  str(row.ticket) === ticket ||
+  str(row.tickets)
+    .split(",")
+    .map((x) => x.trim())
+    .includes(ticket);
+
 /** Everything captured for one ticket, across repos and days. */
 export async function ticketRecall(
   store: Store,
@@ -122,8 +129,9 @@ export async function ticketRecall(
   const sessions = ((await (await store.table(TABLES.sessions))
     .query()
     .where(`ticket = ${q(ticket)} OR tickets LIKE ${q(`%${ticket}%`)}`)
-    .select(["id", "repo", "repo_id", "branch", "started_at", "ended_at", "step", "summary", "tokens_out"])
+    .select(["id", "repo", "repo_id", "branch", "started_at", "ended_at", "step", "summary", "tokens_out", "ticket", "tickets"])
     .toArray()) as Row[])
+    .filter((r) => hasTicket(r, ticket))
     .map(toSession)
     .sort((a, b) => a.started_at - b.started_at);
   const events = ((await (await store.table(TABLES.events))
@@ -284,7 +292,9 @@ export async function areaRecall(store: Store, a: AreaQuery): Promise<AreaRecall
     .limit(limit)
     .toArray()) as Row[]).map((d) => {
     const body = str(d.body);
-    const at = Math.max(0, Math.min(...needles.map((n) => body.indexOf(n)).filter((i) => i >= 0)) - 200);
+    const low = body.toLowerCase();
+    const hits = needles.map((n) => low.indexOf(n.toLowerCase())).filter((i) => i >= 0);
+    const at = hits.length ? Math.max(0, Math.min(...hits) - 200) : 0;
     return { date: str(d.date), excerpt: scrub(body.slice(at, at + 500)) };
   }).sort((x, y) => y.date.localeCompare(x.date));
   return {
@@ -324,8 +334,10 @@ export async function decisionsRegister(store: Store, f: DecisionQuery): Promise
       ((await (await store.table(TABLES.sessions))
         .query()
         .where(`ticket = ${q(t)} OR tickets LIKE ${q(`%${t}%`)}`)
-        .select(["id"])
-        .toArray()) as Row[]).map((r) => str(r.id)),
+        .select(["id", "ticket", "tickets"])
+        .toArray()) as Row[])
+        .filter((r) => hasTicket(r, t))
+        .map((r) => str(r.id)),
     );
     rows = rows.filter((d) => d.tickets.includes(t) || d.sessions.some((s) => sessions.has(s)));
   }

@@ -83,9 +83,8 @@ export function ingestOtlpLogs(body: unknown, writer: Writer): number {
         const sessionId = String(
           attrs["session.id"] ?? attrs["session_id"] ?? "",
         );
-        const ts = rec.timeUnixNano
-          ? Math.floor(Number(rec.timeUnixNano) / 1e6)
-          : Date.now();
+        const parsedNano = rec.timeUnixNano ? Number(rec.timeUnixNano) : NaN;
+        const ts = Number.isFinite(parsedNano) && parsedNano > 0 ? Math.floor(parsedNano / 1e6) : Date.now();
         const tokensIn = num(attrs["input_tokens"]);
         const tokensOut = num(attrs["output_tokens"]);
         const cost = num(attrs["cost_usd"]);

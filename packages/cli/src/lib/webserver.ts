@@ -13,7 +13,9 @@ import { URL } from "node:url";
 import {
   Embedder,
   localDate,
+  PATH_KEYS,
   redactSecrets,
+  redactText,
   smartSearch,
   Store,
   TABLES,
@@ -44,12 +46,12 @@ function webDistDir(): string | null {
   }
 }
 
-/** Every string inside `v`, redacted (serialized JSON is never regex-edited). */
-export function redactDeep(v: unknown): unknown {
-  if (typeof v === "string") return redactSecrets(v).text;
-  if (Array.isArray(v)) return v.map(redactDeep);
+/** Every string inside `v`, redacted field by field (path fields kept, JSON strings stay valid JSON). */
+export function redactDeep(v: unknown, key = ""): unknown {
+  if (typeof v === "string") return PATH_KEYS.has(key) ? v : redactText(v).text;
+  if (Array.isArray(v)) return v.map((x) => redactDeep(x, key));
   if (v && typeof v === "object" && !(ArrayBuffer.isView(v))) {
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactDeep(x)]));
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactDeep(x, k)]));
   }
   return v;
 }
@@ -128,7 +130,7 @@ export async function startWebServer(port: number): Promise<http.Server> {
         json(res, rows.map((r) => ({ ...r, vector: undefined })));
       } else if (url.pathname === "/api/events") {
         const from = Date.parse(`${date}T00:00:00`);
-        const to = Date.parse(`${date}T23:59:59`);
+        const to = Date.parse(`${date}T23:59:59.999`);
         const where = sessionParam ? `session_id = '${sessionParam}'` : `ts >= ${from} AND ts <= ${to}`;
         const rows = await (await store.table(TABLES.events))
           .query()
@@ -162,6 +164,9 @@ export async function startWebServer(port: number): Promise<http.Server> {
         if (!m) {
           res.writeHead(404).end("bad export path");
           return;
+        }
+        if (!Number.isFinite(Date.parse(`${m[1]}T00:00:00`))) {
+          return bad(res, 400, "date must be YYYY-MM-DD");
         }
         const r = await assembleReport(store, m[1]);
         // exports are always scrubbed, whatever the capture setting

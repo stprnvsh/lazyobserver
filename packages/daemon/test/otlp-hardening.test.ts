@@ -53,6 +53,17 @@ describe("OTLP api_request rows", () => {
     }
     expect(fake.rows(TABLES.sessions)[0].cost_usd).toBeCloseTo(1.75);
   });
+
+  it("falls back to current timestamp when timeUnixNano is non-numeric", async () => {
+    const fake = new FakeStore(0);
+    const w = new Writer(fake.asStore(), embed);
+    const before = Date.now();
+    expect(ingestOtlpLogs(body(rec("s-bad-ts", "not-a-number", 5, 0.1)), w)).toBe(1);
+    await w.flush();
+    const row = fake.rows(TABLES.events)[0];
+    expect(Number.isFinite(row.ts)).toBe(true);
+    expect(Number(row.ts)).toBeGreaterThanOrEqual(before);
+  });
 });
 
 describe("OTLP receiver limits", () => {

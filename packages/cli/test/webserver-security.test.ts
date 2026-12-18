@@ -67,15 +67,18 @@ describe("web API security", () => {
       "/api/journal?date=x",
       "/api/events?date=2026-13-45",
       "/api/events?session=s1'%20OR%20'1'='1",
+      "/export/2026-99-99.md",
     ]) {
       expect((await get(p)).status, p).toBe(400);
     }
   });
 
-  it("redacts API answers", async () => {
+  it("redacts API answers while keeping JSON payloads valid", async () => {
     const r = await get("/api/events?session=s1");
     expect(r.status).toBe(200);
     expect(r.body).not.toContain(SECRET);
     expect(r.body).toContain("[REDACTED]");
+    const rows = JSON.parse(r.body) as { payload: string }[];
+    expect(JSON.parse(rows[0].payload)).toEqual({ prompt: "password=[REDACTED]" });
   });
 });

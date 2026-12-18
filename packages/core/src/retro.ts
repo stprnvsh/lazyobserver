@@ -139,14 +139,13 @@ function removedValues(before: string, after: string): string[] {
   return [...new Set(before.match(TOKEN) ?? [])].filter((t) => propagatable(t) && count(after, t) < count(before, t));
 }
 
-const matchers = new WeakMap<Set<string>, RegExp>();
+const matchers = new WeakMap<Set<string>, { size: number; re: RegExp }>();
 function matcher(values: Set<string>): RegExp {
-  let re = matchers.get(values);
-  if (!re) {
-    const alts = [...values].sort((a, b) => b.length - a.length).map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    re = new RegExp(`(?<![A-Za-z0-9_])(?:${alts.join("|")})(?![A-Za-z0-9_])`, "g");
-    matchers.set(values, re);
-  }
+  const cached = matchers.get(values);
+  if (cached && cached.size === values.size) return cached.re;
+  const alts = [...values].sort((a, b) => b.length - a.length).map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const re = new RegExp(`(?<![A-Za-z0-9_])(?:${alts.join("|")})(?![A-Za-z0-9_])`, "g");
+  matchers.set(values, { size: values.size, re });
   return re;
 }
 
@@ -330,7 +329,8 @@ export async function retroRedact(store: Store, opts: RetroOptions = {}): Promis
 
   const batch = opts.writeBatch ?? 500;
   for (const [name, tableChanges] of changes) {
-    if (tableChanges.size === 0) continue;
+    const hadCollapsed = (result.collapsed[name] ?? 0) > 0;
+    if (tableChanges.size === 0 && !hadCollapsed) continue;
     const tbl = await store.table(name as TableName);
     const ids = [...tableChanges.keys()];
     for (let i = 0; i < ids.length; i += batch) {
@@ -342,7 +342,7 @@ export async function retroRedact(store: Store, opts: RetroOptions = {}): Promis
       await tbl.mergeInsert("id").whenMatchedUpdateAll().whenNotMatchedInsertAll().execute([...byId.values()]);
       opts.onBatch?.(name, byId.size);
     }
-    // an inverted index still holds the terms of the replaced rows
+    // an inverted index still holds the terms of the replaced/collapsed rows
     for (const col of FTS_COLUMNS[name as TableName] ?? []) {
       await tbl.createIndex(col, { config: (await import("@lancedb/lancedb")).Index.fts(), replace: true });
     }
@@ -488,7 +488,17 @@ export function retroRedactFiles(dirs: string[], values: Set<string> = new Set()
       const file = path.join(e.parentPath, e.name);
       scanned++;
       const text = readFileSync(file, "utf8");
-      const out = scrubKnownText(redactSecrets(text).text, values);
+      let out: string;
+      if (/\.json(\.\d+)?$/.test(e.name)) {
+        out = scrubKnown(redactText(text).text, values);
+      } else if (/\.jsonl(\.\d+)?$/.test(e.name)) {
+        out = text
+          .split("\n")
+          .map((line) => (line ? scrubKnown(redactText(line).text, values) : line))
+          .join("\n");
+      } else {
+        out = scrubKnownText(redactSecrets(text).text, values);
+      }
       if (out === text) continue;
       const tmp = `${file}.redact-tmp`;
       writeFileSync(tmp, out, "utf8");

@@ -74,7 +74,7 @@ export {
   withSkipGuard,
 } from "./selfcapture.js";
 export { getSecret, setSecret } from "./secrets.js";
-export { redactSecrets, redactRecord, redactText, type RedactionResult } from "./redact.js";
+export { PATH_KEYS, redactSecrets, redactRecord, redactText, type RedactionResult } from "./redact.js";
 export {
   collapseDuplicates,
   retroRedact,
